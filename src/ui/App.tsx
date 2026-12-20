@@ -1,0 +1,425 @@
+/** Aplicación: arranque, partida nueva, elección de club y navegación. */
+import { useCallback, useEffect, useState } from 'react';
+import { call } from '../db/client';
+import type { Status } from '../db/protocol';
+import { APP_VERSION } from '../core/schema';
+import type { ImportSummary } from '../core/importer';
+import { LiveScreen } from './live';
+import { TacticsScreen } from './tactics';
+import { ClubScreen, CompetitionScreen, HomeScreen, MarketScreen, MatchScreen, PlayerScreen, SquadScreen } from './screens';
+import { Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, useData, usePersist, useSticky, type Nav } from './kit';
+import type { Kit } from '../core/clubs';
+
+type TabKey = 'inicio' | 'equipo' | 'tactica' | 'competicion' | 'mercado' | 'club';
+type Detail = { kind: 'player' | 'match' | 'club'; id: number };
+
+export function App() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [theme] = usePersist<'auto' | 'dark' | 'light'>('theme', 'auto');
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme === 'auto' ? '' : theme;
+  }, [theme]);
+  const refresh = useCallback(() => {
+    call<Status>('init').then(setStatus).catch((e: Error) => setErr(e.message));
+  }, []);
+  useEffect(refresh, [refresh]);
+  if (!status) return <main><Loading error={err} /></main>;
+  if (!status.universe) return <main><NewGame onDone={refresh} /></main>;
+  if (!status.universe.user_club_id) return <main><ChooseClub onDone={refresh} /></main>;
+  return <Game status={status} refresh={refresh} />;
+}
+
+type CountryOpt = { country: string; countryEs: string; leagues: { id: number; name: string; tier: number; clubs: number }[]; clubs: number; players: number };
+type Summary = { ok: boolean; source?: string; extracted?: string; clubs: number; players: number; withAttrs: number; leagues: number; countries: CountryOpt[]; warnings: string[] };
+
+function NewGame({ onDone }: { onDone: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [sum, setSum] = useState<Summary | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [country, setCountry] = useState('Spain');
+  // ¿hay una base real guardada de otra vez?
+  useEffect(() => {
+    call<Summary | null>('squadsPreview', {}).then((r) => {
+      if (r) {
+        setSum(r);
+        if (!r.countries.some((c) => c.country === 'Spain') && r.countries[0]) setCountry(r.countries[0].country);
+      }
+    }).catch(() => {});
+  }, []);
+  const loadFile = async (f: File) => {
+    setErr(null);
+    setBusy('Leyendo el archivo de plantillas…');
+    try {
+      const r = await call<Summary>('squadsPreview', { text: await f.text() });
+      setSum(r);
+      if (!r.countries.some((c) => c.country === country) && r.countries[0]) setCountry(r.countries[0].country);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+    setBusy(null);
+  };
+  const sel = sum?.countries.find((c) => c.country === country);
+  return (
+    <div className="welcome">
+      <h1>⚽ FutSim</h1>
+      <p>Simulador y gestión de fútbol. Todo se guarda en tu dispositivo y funciona sin conexión.</p>
+      <section className="card">
+        <h3>Con plantillas reales</h3>
+        <p className="small muted">Carga el archivo que genera el extractor (<code>tools/extraer-fifacm.js</code>). Se queda guardado en el móvil para próximas partidas.</p>
+        <label className="btn ghost">
+          {sum ? 'Cambiar archivo de plantillas' : 'Elegir archivo de plantillas (.json)'}
+          <input type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void loadFile(f); e.target.value = ''; }} />
+        </label>
+        {sum && (
+          <>
+            <p className="small">{sum.clubs} clubes · {sum.players.toLocaleString('es-ES')} jugadores · {sum.leagues} ligas{sum.extracted ? ` · datos del ${sum.extracted.slice(0, 10)}` : ''}</p>
+            {sum.warnings.map((w) => <p key={w} className="small muted">⚠️ {w}</p>)}
+            <label className="small">País en el que juegas
+              <select value={country} onChange={(e) => setCountry(e.target.value)}>
+                {sum.countries.map((c) => <option key={c.country} value={c.country}>{c.countryEs} ({c.leagues.map((l) => l.name).join(', ')})</option>)}
+              </select>
+            </label>
+            {sel && <p className="small muted">Se juegan con el motor: {sel.leagues.slice(0, 2).map((l) => `${l.name} (${l.clubs})`).join(' y ')} y la copa. El resto de ligas del mundo se simulan en rápido y sus jugadores están en el mercado.</p>}
+            <button disabled={!!busy} onClick={async () => {
+              setBusy('Creando el mundo con las plantillas reales…');
+              try {
+                await call('createReal', { country });
+                onDone();
+              } catch (e) {
+                setErr((e as Error).message);
+                setBusy(null);
+              }
+            }}>Nueva partida real en {sel?.countryEs ?? country}</button>
+          </>
+        )}
+      </section>
+      <section className="card">
+        <h3>Partida rápida</h3>
+        <p className="small muted">LaLiga y LaLiga Hypermotion con los clubes reales y plantillas inventadas.</p>
+        <button className="ghost" disabled={!!busy} onClick={async () => {
+          setBusy('Creando el mundo…');
+          await call('newGame', {});
+          onDone();
+        }}>Nueva partida ficticia</button>
+      </section>
+      {busy && <p className="small">{busy}</p>}
+      {err && <p className="bad small">{err}</p>}
+      <ImportSaveButton onDone={onDone} />
+      <p className="small muted">Versión {APP_VERSION}</p>
+    </div>
+  );
+}
+
+type ClubOpt = { id: number; name: string; short: string; comp_id: number; level: number; budget: number; kit: Kit; stadium: string; city: string; coach: string | null };
+type WorldInfo = { l1Short: string; l2Short: string | null; hasL2: boolean; countryEs: string; mode: string; cupShort: string; cup: string; foreign: { id: number; name: string; short: string; country: string | null; tier: number }[]; l1: string; l2: string | null; rel1: number; rel2: number; up2Direct: number; playoff: boolean; pool: string | null; euro: [number, number, number] };
+function ChooseClub({ onDone }: { onDone: () => void }) {
+  const { data, error } = useData<ClubOpt[]>('clubs', {}, []);
+  const { data: w } = useData<WorldInfo>('world', {}, []);
+  const [comp, setComp] = useState('1');
+  const [pick, setPick] = useState<ClubOpt | null>(null);
+  if (!data || !w) return <Loading error={error} />;
+  const tabs: [string, string][] = [['1', w.l1Short]];
+  if (w.hasL2 && w.l2Short) tabs.push(['2', w.l2Short]);
+  return (
+    <div>
+      <h1>Elige tu club</h1>
+      <Tabs value={comp} onChange={setComp} options={tabs} />
+      <div className="clubgrid">
+        {data.filter((c) => String(c.comp_id) === comp).map((c) => (
+          <button key={c.id} className={`clubbtn ${pick?.id === c.id ? 'on' : ''}`} onClick={() => setPick(c)}>
+            <Shirt kit={c.kit} size={30} />
+            <span><b>{c.name}</b><small>nivel {c.level}{c.coach ? ` · ${c.coach}` : ''}</small></span>
+          </button>
+        ))}
+      </div>
+      {pick && (
+        <section className="hero sticky-bottom">
+          <b>{pick.name}</b> · {pick.stadium} · presupuesto {money(pick.budget)}{pick.coach ? <> · entrenador: {pick.coach}</> : null}
+          <div className="row"><button onClick={async () => { await call('chooseClub', { clubId: pick.id }); notifyChange(); onDone(); }}>Dirigir al {pick.name}</button></div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Game({ status, refresh }: { status: Status; refresh: () => void }) {
+  const [tab, setTab] = useSticky<TabKey>('tab', 'inicio');
+  const [stack, setStack] = useState<Detail[]>([]);
+  const [live, setLive] = useState<number | null>(null);
+  const clubId = status.universe!.user_club_id!;
+  const { data: home } = useData<{ club: { comp: number } }>('home', {}, []);
+  const nav: Nav = {
+    player: (id) => setStack((s) => [...s, { kind: 'player', id }]),
+    match: (id) => setStack((s) => [...s, { kind: 'match', id }]),
+    club: (id) => setStack((s) => [...s, { kind: 'club', id }]),
+    back: () => setStack((s) => s.slice(0, -1)),
+    tab: (k) => {
+      setStack([]);
+      setTab(k as TabKey);
+    },
+  };
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [stack.length, tab]);
+  if (live !== null) {
+    return (
+      <main className="livemain">
+        <LiveScreen fixtureId={live} onDone={(saved) => { setLive(null); notifyChange(); if (saved) setStack([{ kind: 'match', id: live }]); }} />
+      </main>
+    );
+  }
+  const top = stack[stack.length - 1];
+  return (
+    <>
+      <main>
+        {top ? (
+          top.kind === 'player' ? <PlayerScreen key={`p${top.id}`} id={top.id} nav={nav} /> : top.kind === 'match' ? <MatchScreen key={`m${top.id}`} id={top.id} nav={nav} /> : <ClubScreen key={`c${top.id}`} id={top.id} nav={nav} />
+        ) : (
+          <>
+            {tab === 'inicio' && <HomeScreen nav={nav} playLive={setLive} />}
+            {tab === 'equipo' && <><h1>Plantilla</h1><SquadScreen clubId={clubId} nav={nav} /></>}
+            {tab === 'tactica' && <><h1>Táctica</h1><TacticsScreen openPlayer={nav.player} /></>}
+            {tab === 'competicion' && <CompetitionScreen nav={nav} myComp={home?.club.comp ?? 1} />}
+            {tab === 'mercado' && <><h1>Mercado</h1><MarketScreen nav={nav} /></>}
+            {tab === 'club' && <MyClub status={status} refresh={refresh} nav={nav} />}
+          </>
+        )}
+      </main>
+      <nav className="bottom">
+        {([['inicio', '🏠', 'Inicio'], ['equipo', '👥', 'Plantilla'], ['tactica', '📋', 'Táctica'], ['competicion', '🏆', 'Competición'], ['mercado', '💼', 'Mercado'], ['club', '🏟', 'Club']] as [TabKey, string, string][]).map(([k, ic, l]) => (
+          <button key={k} className={tab === k && !top ? 'on' : ''} onClick={() => nav.tab(k)}>
+            <span className="ic">{ic}</span>
+            {l}
+          </button>
+        ))}
+      </nav>
+    </>
+  );
+}
+
+type NewsItem = { id: number; kind: string; title: string; body: string; ref: number | null; date: string; unread: number };
+function MyClub({ status, refresh, nav }: { status: Status; refresh: () => void; nav: Nav }) {
+  const [tab, setTab] = useSticky<'news' | 'coach' | 'data' | 'opts' | 'help'>('clubTab', 'news');
+  return (
+    <div>
+      <h1>Club</h1>
+      <Tabs value={tab} onChange={setTab} options={[['news', 'Bandeja'], ['coach', 'Entrenador'], ['opts', 'Ajustes'], ['data', 'Datos'], ['help', 'Ayuda']]} />
+      {tab === 'news' && <News nav={nav} />}
+      {tab === 'coach' && <CoachScreen />}
+      {tab === 'opts' && <Options />}
+      {tab === 'data' && <DataScreen status={status} refresh={refresh} />}
+      {tab === 'help' && <Help />}
+      <button className="sec small-btn" onClick={() => nav.club(status.universe!.user_club_id!)}>Ver ficha del club</button>
+    </div>
+  );
+}
+
+type CoachV = { id: number; name: string; nat: string | null; age: number | null; tactics: number; motivation: number; development: number; overall: number; formation: string; wage: number; contract: number; origin: string; club?: string | null; comp?: string | null; fee?: number };
+function CoachScreen() {
+  const { data, error } = useData<{ mine: CoachV | null; list: CoachV[] }>('coachMarket', {}, []);
+  const [filter, setFilter] = useState<'free' | 'all'>('free');
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<CoachV | null>(null);
+  if (!data) return <Loading error={error} />;
+  const m = data.mine;
+  const bar = (label: string, v: number) => <div className="coachbar"><span>{label}</span><b>{v}</b><i style={{ width: `${v}%` }} /></div>;
+  const list = data.list.filter((c) => (filter === 'free' ? !c.club : true)).slice(0, 80);
+  return (
+    <div>
+      {m && (
+        <section className="card">
+          <h3>{m.name} {m.age !== null && <span className="muted small">· {m.age} años · {m.nat}</span>}</h3>
+          {bar('Táctica', m.tactics)}{bar('Motivación', m.motivation)}{bar('Desarrollo de jóvenes', m.development)}
+          <p className="small muted">Prefiere el {m.formation} · contrato hasta {m.contract} · {money(m.wage)}/año. La táctica mejora sus consejos y los cambios que hace por ti; la motivación, la moral del vestuario; el desarrollo, la progresión de los jóvenes.</p>
+        </section>
+      )}
+      <h3>Mercado de entrenadores</h3>
+      <Tabs value={filter} onChange={setFilter} small options={[['free', 'Libres'], ['all', 'Todos']]} />
+      <ul className="plain coachlist">
+        {list.map((c) => (
+          <li key={c.id} className="tap" onClick={() => setConfirm(c)}>
+            <b>{c.name}</b> <span className="muted small">{c.age !== null ? `${c.age} años · ` : ''}{c.formation}</span>
+            <div className="small">Táct. {c.tactics} · Mot. {c.motivation} · Des. {c.development} · <b>{c.overall}</b> · {c.club ? `${c.club}${c.fee ? ` (indemnización ${money(c.fee)})` : ''}` : 'libre'}</div>
+          </li>
+        ))}
+      </ul>
+      {confirm && (
+        <section className="hero sticky-bottom">
+          <b>¿Fichar a {confirm.name}?</b>
+          <p className="small">{confirm.club ? `Hay que pagar ${money(confirm.fee ?? 0)} a su club.` : 'Está libre: sin indemnización.'} Sueldo {money(confirm.wage)}/año.{m ? ` ${m.name} dejará el banquillo.` : ''}</p>
+          <div className="row">
+            <button onClick={async () => {
+              const r = await call<{ ok: boolean; msg: string }>('hireCoach', { id: confirm.id });
+              setMsg(r.msg);
+              setConfirm(null);
+              notifyChange();
+            }}>Fichar</button>
+            <button className="sec" onClick={() => setConfirm(null)}>Cancelar</button>
+          </div>
+        </section>
+      )}
+      <Toast text={msg} />
+    </div>
+  );
+}
+
+function News({ nav }: { nav: Nav }) {
+  const { data, error } = useData<NewsItem[]>('news', {}, []);
+  if (!data) return <Loading error={error} />;
+  return (
+    <ul className="plain news">
+      {data.map((n) => (
+        <li key={n.id} className={`${n.ref ? 'tap' : ''} ${n.unread ? 'unread' : ''}`} onClick={() => n.ref && nav.match(n.ref)}>
+          <div className="small muted">{n.date}</div>
+          <b>{n.title}</b>
+          {n.body && <div className="small">{n.body}</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Options() {
+  const { data } = useData<{ delegate: string; assistant: { name: string; quality: number } | null }>('home', {}, []);
+  const [theme, setTheme] = usePersist<'auto' | 'dark' | 'light'>('theme', 'auto');
+  const [msg, setMsg] = useState<string | null>(null);
+  if (!data) return <Loading />;
+  return (
+    <section>
+      <h3>Entrenador{data.assistant ? `: ${data.assistant.name}` : ''}</h3>
+      <p className="small muted">Te prepara la previa de cada partido y te aconseja en directo. Puedes dejarle decisiones:</p>
+      <div className="opts">
+        {([['none', 'Decido yo', 'Te aconseja, tú decides'], ['subs', 'Cambios en directo', 'Él hace los cambios del partido'], ['all', 'Todo', 'Elige el once y los cambios por ti']] as [string, string, string][]).map(([v, l, d]) => (
+          <button key={v} className={data.delegate === v ? 'on' : ''} onClick={async () => { await call('setDelegate', { v }); notifyChange(); setMsg('Guardado'); }}>
+            {l}<small>{d}</small>
+          </button>
+        ))}
+      </div>
+      <h3>Tema</h3>
+      <Tabs value={theme} onChange={setTheme} small options={[['auto', 'Automático'], ['dark', 'Oscuro'], ['light', 'Claro']]} />
+      <Toast text={msg} />
+    </section>
+  );
+}
+
+function ImportSaveButton({ onDone }: { onDone: () => void }) {
+  return (
+    <label className="filebtn sec">
+      Cargar partida (.futsim)
+      <input type="file" accept=".futsim,application/zip" hidden onChange={async (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        try {
+          await call('importSave', { bytes: new Uint8Array(await f.arrayBuffer()) });
+          notifyChange();
+          onDone();
+        } catch (er) {
+          alert((er as Error).message);
+        }
+      }} />
+    </label>
+  );
+}
+
+function DataScreen({ status, refresh }: { status: Status; refresh: () => void }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ text: string; sum: ImportSummary } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const u = status.universe!;
+  let real: { at: string; players: number; clubs: number } | null = null;
+  let realSource: string | null = null;
+  try {
+    real = u.real_data ? (JSON.parse(u.real_data) as { at: string; players: number; clubs: number }) : null;
+  } catch {
+    realSource = u.real_data;
+  }
+  return (
+    <div>
+      <section>
+        <h3>Plantillas reales</h3>
+        {realSource ? <p className="small good">Partida creada con plantillas reales ({realSource}). Para cambiar de datos, empieza una partida nueva con otro archivo.</p> : real ? <p className="small good">Importadas el {new Date(real.at).toLocaleDateString('es-ES')}: {real.players} jugadores de {real.clubs} clubes.</p> : <p className="small muted">Ahora mismo las plantillas son inventadas. Lo mejor es empezar una partida real con el archivo de plantillas (pantalla de inicio); aquí puedes además cargar un CSV o el JSON antiguo de FIFA Index sobre esta partida.</p>}
+        <p className="small">Carga el fichero de jugadores (JSON del script de FIFA Index, o un CSV con columnas como nombre, club, posiciones, media y atributos). Se sustituyen las plantillas de los clubes que aparezcan; el resto sigue igual. Los datos se quedan en este dispositivo.</p>
+        <label className="filebtn">
+          Elegir fichero de jugadores
+          <input type="file" accept=".json,.csv,.txt" hidden onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            const text = await f.text();
+            try {
+              setBusy(true);
+              const sum = await call<ImportSummary>('importPreview', { text });
+              setPreview({ text, sum });
+            } catch (er) {
+              setMsg((er as Error).message);
+            }
+            setBusy(false);
+          }} />
+        </label>
+        {busy && <p className="muted">Leyendo…</p>}
+        {preview && (
+          <div className="card">
+            <p><b>{preview.sum.players}</b> jugadores · <b>{preview.sum.matchedClubs.length}</b> clubes reconocidos{preview.sum.estimatedAttrs ? ` · ${preview.sum.estimatedAttrs} con atributos estimados` : ''}</p>
+            <div className="small">{preview.sum.matchedClubs.map((c) => `${c.name} (${c.n}, nivel ${c.level})`).join(' · ')}</div>
+            {preview.sum.unmatched.length > 0 && <p className="small warn">Sin reconocer: {preview.sum.unmatched.slice(0, 12).map((c) => `${c.club} (${c.n})`).join(', ')}{preview.sum.unmatched.length > 12 ? '…' : ''}</p>}
+            <div className="row">
+              <button onClick={async () => {
+                setBusy(true);
+                await call('importApply', { text: preview.text });
+                notifyChange();
+                setPreview(null);
+                setBusy(false);
+                setMsg('Plantillas reales cargadas. Revisa tu táctica: el entrenador ya ha preparado el once.');
+                refresh();
+              }}>Importar</button>
+              <button className="sec" onClick={() => setPreview(null)}>Cancelar</button>
+            </div>
+            <p className="small muted">Consejo: importa al empezar la temporada. Si ya habías jugado, las estadísticas de los jugadores inventados se quedan en el historial.</p>
+          </div>
+        )}
+      </section>
+      <section>
+        <h3>Copia de la partida</h3>
+        <p className="small muted">{seasonLabel(u.season)} · {(status.sizeBytes / 1e6).toFixed(1)} MB{status.lastExport ? ` · última copia ${new Date(status.lastExport).toLocaleDateString('es-ES')}` : ''}</p>
+        <div className="row">
+          <button onClick={async () => {
+            const r = await call<{ bytes: Uint8Array; name: string }>('exportSave', {});
+            const blob = new Blob([r.bytes as unknown as BlobPart], { type: 'application/zip' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = r.name;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+          }}>Exportar (.futsim)</button>
+          <ImportSaveButton onDone={refresh} />
+        </div>
+        <p className="small muted">Guárdala en Google Drive para pasarla entre el móvil y el ordenador.</p>
+      </section>
+      <section className="card danger">
+        <h3>Empezar de cero</h3>
+        <button className="dangerBtn" onClick={async () => {
+          if (!confirm('¿Borrar la partida actual? Exporta antes una copia si quieres conservarla.')) return;
+          await call('wipe', {});
+          notifyChange();
+          refresh();
+        }}>Borrar partida</button>
+      </section>
+      <Toast text={msg} />
+    </div>
+  );
+}
+
+function Help() {
+  return (
+    <section className="help small">
+      <h3>Cómo se juega</h3>
+      <p><b>Inicio › Continuar</b> avanza el calendario hasta tu siguiente partido. Ese día eliges <b>Jugar en directo</b> o <b>Simular</b>.</p>
+      <p><b>Directo</b>: x1 a x16, o <b>Resumen</b>, que va rápido y frena solo en lo importante (ocasiones, contras, balón parado). «Frenar en lo clave» hace lo mismo con cualquier velocidad. Cámaras: TV (lateral), Detrás (sigue el ataque de tu equipo) y Todo (campo entero). Toca el campo para pausar.</p>
+      <p><b>Táctica</b>: toca a un jugador y cada zona del campo muestra su media allí con el rol en el que más rinde. No es lo mismo un lateral defensivo (puede cerrar de central) que uno ofensivo (casi extremo): cada rol tiene su media y cambia cómo se mueve en el partido.</p>
+      <p><b>Mercado</b>: verano (hasta el 1 de septiembre) y enero. Las ofertas por tus jugadores llegan a Mercado › Ofertas. Máximo 3 extracomunitarios convocados.</p>
+      <p><b>Temporada</b>: en la partida ficticia, LaLiga (38 jornadas), Segunda (42 + play-off) y Copa del Rey; bajan 3 de Primera y 4 de Segunda. En la partida real se juega el país que elijas (1.ª, 2.ª si está en los datos y su copa) con ascensos y descensos parecidos a los reales; el resto de ligas del mundo se simulan en rápido y sus jugadores se pueden fichar.</p>
+        <p><b>Altura y juego aéreo</b>: los duelos por arriba los decide sobre todo el alcance (altura + salto) y luego el cabezazo y la fuerza. Si tienes un delantero alto y bueno de cabeza, tu entrenador pedirá más centros y los extremos le buscarán.</p>
+        <p><b>Entrenador</b>: el de tu club (el real, si juegas con plantillas reales). Prepara la previa, aconseja en directo y, si quieres, hace los cambios. En Club › Entrenador puedes fichar a otro: los libres no cuestan indemnización.</p>
+    </section>
+  );
+}

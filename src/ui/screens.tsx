@@ -1,0 +1,891 @@
+/** Pantallas: inicio, plantilla, ficha, competición, partido, mercado, club y datos. */
+import { useEffect, useMemo, useState } from 'react';
+import { call, setProgressListener } from '../db/client';
+import { ATTR_GROUPS, ATTR_LABEL, POS_NAME, type Pos, attrColor } from '../core/attributes';
+import { ROLE } from '../core/tactics';
+import type { AdvanceResult } from '../core/game';
+import type { FixtureView } from '../core/queries';
+import {
+  Back, Bar, Confirm, Cupo, Loading, Ovr, PosTag, Rating, Shirt, Table, Tabs, Toast, country, f0, f1, f2, money, notifyChange, pct, posEs, seasonLabel, useData, useSticky, type Nav, type Col,
+} from './kit';
+import type { Kit } from '../core/clubs';
+import { zonePos } from '../core/attributes';
+
+/* ================= Inicio ================= */
+type HomeData = NonNullable<Awaited<ReturnType<typeof import('../core/queries').home>>> & { club: { id: number; name: string; short: string; comp: number; budget: number; wageBudget: number; wages: number; kit: Kit; stadium: string; level: number } };
+
+export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: number) => void }) {
+  const { data, error, reload } = useData<HomeData>('home', {}, []);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [season, setSeason] = useState<string[] | null>(null);
+  if (!data) return <Loading error={error} />;
+  const today = data.next && data.next.day === data.universe.day && !data.next.played;
+  const advance = async (mode: 'match' | 'day' | 'week') => {
+    setBusy('Avanzando…');
+    setProgressListener((p) => setBusy((p as unknown as { msg: string }).msg));
+    try {
+      const r = await call<AdvanceResult>('advance', { mode });
+      notifyChange();
+      if (r.stop === 'season') setMsg('Temporada terminada: revisa el resumen y empieza la siguiente.');
+      reload();
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+    setProgressListener(null);
+    setBusy(null);
+  };
+  const simulate = async () => {
+    setBusy('Simulando tu partido…');
+    const r = await call<{ fixtureId: number | null }>('simulateMine', {});
+    notifyChange();
+    setBusy(null);
+    if (r.fixtureId) nav.match(r.fixtureId);
+  };
+  const newSeason = async () => {
+    setBusy('Preparando la nueva temporada…');
+    const notes = await call<string[]>('nextSeason', {});
+    notifyChange();
+    setSeason(notes);
+    setBusy(null);
+  };
+  const c = data.club;
+  const pv = data.preview;
+  return (
+    <div>
+      <div className="club-head">
+        <Shirt kit={c.kit} size={40} />
+        <div>
+          <h1>{c.name}</h1>
+          <div className="muted small">{data.universe.date} · {seasonLabel(data.universe.season)} · {data.compName} · {data.pos}º</div>
+        </div>
+      </div>
+      <div className="moneybar">
+        <span><small className="muted">Fichajes</small><b>{money(c.budget)}</b></span>
+        <span><small className="muted">Sueldos</small><b className={c.wages > c.wageBudget ? 'bad' : ''}>{money(c.wages)} / {money(c.wageBudget)}</b></span>
+        <span><small className="muted">Mercado</small><b className={data.universe.window ? 'good' : 'muted'}>{data.universe.window ? 'Abierto' : 'Cerrado'}</b></span>
+      </div>
+
+      {data.seasonEnded ? (
+        <section className="hero">
+          <h3>Fin de temporada</h3>
+          {season ? (
+            <>
+              <ul className="plain">{season.map((n, i) => <li key={i}>{n}</li>)}</ul>
+              <button onClick={() => setSeason(null)}>Ir a la nueva temporada</button>
+            </>
+          ) : (
+            <>
+              <p>Se han jugado todas las competiciones. Al empezar la siguiente: ascensos y descensos, evolución de los jugadores (los jóvenes mejoran, los veteranos bajan), retiradas, contratos que acaban y canteranos nuevos.</p>
+              <button onClick={newSeason} disabled={!!busy}>Empezar la temporada {seasonLabel(data.universe.season + 1)}</button>
+            </>
+          )}
+        </section>
+      ) : data.next ? (
+        <section className="hero nextmatch">
+          <div className="small muted">{today ? 'HOY' : 'Próximo partido'} · {data.next.compName} · {data.next.label} · {data.next.date}</div>
+          <div className="vsline">
+            <span className="tm"><Shirt kit={data.next.home.kit} size={34} /><b>{data.next.home.name}</b></span>
+            <span className="vs">vs</span>
+            <span className="tm"><Shirt kit={data.next.away.kit} size={34} /><b>{data.next.away.name}</b></span>
+          </div>
+          {pv && (
+            <div className="preview small">
+              <div><b>{pv.rival.name}</b>: {pv.rival.pj > 0 ? `${pv.rival.pos}º, forma ${pv.rival.form} · ` : ''}{pv.style}</div>
+              <div>Claves: {pv.key.map((k) => `${k.short} (${posEs(k.pos!)} ${k.ovr})`).join(', ')}</div>
+              {pv.tips.length > 0 && <div className="tips">🧑‍💼 {pv.tips.join(' ')}</div>}
+            </div>
+          )}
+          {today ? (
+            <div className="row">
+              <button onClick={() => playLive(data.next!.id)} disabled={!!busy}>▶ Jugar en directo</button>
+              <button className="sec" onClick={simulate} disabled={!!busy}>Simular</button>
+              <button className="sec" onClick={() => nav.tab('tactica')}>Táctica</button>
+            </div>
+          ) : (
+            <div className="row">
+              <button onClick={() => advance('match')} disabled={!!busy}>Continuar hasta el partido</button>
+              <button className="sec" onClick={() => advance('day')} disabled={!!busy}>Un día</button>
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="hero">
+          <p>No te quedan partidos esta temporada.</p>
+          <button onClick={() => advance('match')} disabled={!!busy}>Continuar hasta el final</button>
+        </section>
+      )}
+      {busy && <p className="muted">{busy}</p>}
+
+      {(data.injured.length > 0 || data.banned.length > 0) && (
+        <section className="alerts small">
+          {data.injured.map((p) => <div key={p.short}>🚑 {p.short}: {p.injury_days} días</div>)}
+          {data.banned.map((p) => <div key={p.short}>⛔ {p.short}: sancionado ({p.ban})</div>)}
+        </section>
+      )}
+      {data.offers > 0 && (
+        <section className="tap" onClick={() => nav.tab('mercado')}>💼 Tienes {data.offers} oferta{data.offers > 1 ? 's' : ''} por tus jugadores. Tócalo para verlas.</section>
+      )}
+
+      <section>
+        <h3>Clasificación</h3>
+        <div className="lineup">
+          {data.table.map((r) => (
+            <div key={r.club_id} className={`lrow tap ${r.club_id === c.id ? 'me' : ''}`} onClick={() => nav.club(r.club_id)}>
+              <span className="num">{r.pos}</span>
+              <span className="nm">{r.name}</span>
+              <span className="small muted">{r.pj} PJ</span>
+              <span className="small">{r.gf - r.gc > 0 ? '+' : ''}{r.gf - r.gc}</span>
+              <b>{r.pts}</b>
+            </div>
+          ))}
+        </div>
+        <p className="small muted">Objetivo de la directiva: <b>{data.objective.text}</b>. No te van a despedir: si lo superas, más presupuesto; si no, menos.</p>
+      </section>
+
+      {data.last.length > 0 && (
+        <section>
+          <h3>Últimos resultados</h3>
+          <FixtureList list={data.last} me={c.id} onOpen={nav.match} />
+        </section>
+      )}
+
+      <section>
+        <h3>Novedades</h3>
+        <ul className="plain news">
+          {data.news.map((n) => {
+            const [body, ref] = n.body.split('§');
+            return (
+              <li key={n.id} className={ref ? 'tap' : ''} onClick={() => ref && nav.match(Number(ref))}>
+                <b>{n.title}</b>
+                {body && <div className="small muted">{body}</div>}
+              </li>
+            );
+          })}
+        </ul>
+        <button className="sec small-btn" onClick={() => nav.tab('club')}>Ver todas</button>
+      </section>
+      <Toast text={msg} />
+    </div>
+  );
+}
+
+export function FixtureList({ list, me, onOpen }: { list: FixtureView[]; me?: number; onOpen: (id: number) => void }) {
+  return (
+    <div className="fixtures">
+      {list.map((f) => {
+        const res = f.played && me ? (f.home.id === me ? f.hg! - f.ag! : f.ag! - f.hg!) : null;
+        return (
+          <div key={f.id} className={`fx ${f.played ? 'tap' : ''} ${f.home.id === me || f.away.id === me ? 'me' : ''}`} onClick={() => f.played && onOpen(f.id)}>
+            <span className="fd small muted">{f.date}<br /><span className={`compbadge c${Math.min(f.comp, 4)}`}>{f.comp === 1 ? '1ª' : f.comp === 2 ? '2ª' : f.comp === 3 ? 'Copa' : f.compName}</span></span>
+            <span className="fh"><Shirt kit={f.home.kit} size={16} /> {f.home.short}</span>
+            <span className={`fs ${res === null ? '' : res > 0 ? 'win' : res < 0 ? 'loss' : 'draw'}`}>{f.played ? `${f.hg}-${f.ag}${f.hp !== null ? ` (${f.hp}-${f.ap})` : ''}` : '–'}</span>
+            <span className="fa">{f.away.short} <Shirt kit={f.away.kit} size={16} /></span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ================= Plantilla ================= */
+type SquadRow = ReturnType<typeof import('../core/queries').squad>[number];
+export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
+  const { data, error } = useData<SquadRow[]>('squad', { clubId }, [clubId]);
+  const [view, setView] = useSticky<'gen' | 'stats' | 'card' | 'contr'>('squadView', 'gen');
+  if (!data) return <Loading error={error} />;
+  const base: Col<SquadRow>[] = [
+    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}</span> },
+    { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} />, asc: true },
+    { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
+  ];
+  const cols: Record<string, Col<SquadRow>[]> = {
+    gen: [...base,
+      { key: 'pot', label: 'Pot', value: (r) => r.pot },
+      { key: 'age', label: 'Edad', value: (r) => r.age },
+      { key: 'cond', label: 'Físico', value: (r) => r.condition, render: (r) => <span style={{ display: 'inline-block', width: 44 }}><Bar v={r.condition} /></span> },
+      { key: 'mor', label: 'Moral', value: (r) => r.morale },
+      { key: 'cupo', label: 'Cupo', value: (r) => r.cupo, render: (r) => <Cupo c={r.cupo} /> },
+    ],
+    stats: [...base,
+      { key: 'gp', label: 'PJ', value: (r) => r.gp },
+      { key: 'min', label: 'Min', value: (r) => r.mins },
+      { key: 'g', label: 'Gol', value: (r) => r.goals },
+      { key: 'a', label: 'Asis', value: (r) => r.assists },
+      { key: 'r', label: 'Nota', value: (r) => r.rating, render: (r) => <Rating v={r.rating} /> },
+    ],
+    card: [...base,
+      ...(['pac', 'sho', 'pas', 'dri', 'def', 'phy'] as const).map((k) => ({ key: k, label: { pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k], value: (r: SquadRow) => r.card[k] })),
+    ],
+    contr: [...base,
+      { key: 'val', label: 'Valor', value: (r) => r.value, render: (r) => money(r.value) },
+      { key: 'wage', label: 'Sueldo', value: (r) => r.wage, render: (r) => money(r.wage) },
+      { key: 'ct', label: 'Hasta', value: (r) => r.contract, render: (r) => String(r.contract + 1) },
+      { key: 'nat', label: 'País', value: (r) => country(r.nat), left: true },
+    ],
+  };
+  return (
+    <div>
+      <Tabs value={view} onChange={setView} small options={[['gen', 'General'], ['stats', 'Estadísticas'], ['card', 'Carta'], ['contr', 'Contratos']]} />
+      <Table id={`squad-${view}`} cols={cols[view]!} rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} />
+      <p className="small muted">{data.length} jugadores · EXT: {data.filter((p) => p.cupo === 'EXT').length} (máx. 3 convocados) · media de edad {f1(data.reduce((s, p) => s + p.age, 0) / Math.max(1, data.length))}</p>
+    </div>
+  );
+}
+
+/* ================= Ficha de jugador ================= */
+type PD = NonNullable<ReturnType<typeof import('../core/queries').playerDetail>>;
+/** PlayStyles de EA en español (los que no están se dejan tal cual). */
+const STYLE_ES: Record<string, string> = {
+  'Aerial Fortress': 'Dominio aéreo', 'Power Header': 'Cabezazo potente', 'Precision Header': 'Cabezazo preciso', 'Whipped Pass': 'Centro tenso', 'Dead Ball': 'Balón parado',
+  'Long Ball Pass': 'Pase largo', 'Incisive Pass': 'Pase incisivo', 'Pinged Pass': 'Pase tenso', 'Tiki Taka': 'Tiki-taka', 'Finesse Shot': 'Tiro colocado', 'Power Shot': 'Tiro potente',
+  'Chip Shot': 'Vaselina', 'Low Driven Shot': 'Tiro raso', 'Acrobatic': 'Acrobático', 'Technical': 'Técnico', 'Rapid': 'Rápido', 'Flair': 'Fantasía', 'Trickster': 'Filigranas',
+  'Press Proven': 'Resiste la presión', 'First Touch': 'Primer toque', 'Intercept': 'Intercepción', 'Block': 'Bloqueo', 'Jockey': 'Temporización', 'Slide Tackle': 'Entrada en plancha',
+  'Anticipate': 'Anticipación', 'Bruiser': 'Duro', 'Relentless': 'Incansable', 'Quick Step': 'Arrancada', 'Long Throw': 'Saque de banda largo', 'Gamechanger': 'Desequilibrante',
+  'Inventive': 'Creativo', 'Enforcer': 'Fuerte en el choque', 'Cross Claimer': 'Domina los centros', 'Far Reach': 'Gran envergadura', 'Rush Out': 'Sale bien', 'Footwork': 'Juego de pies',
+  'Far Throw': 'Saque largo', 'Deflector': 'Desvía', 'Quick Reflexes': 'Reflejos rápidos', 'Career Injury Prone': 'Propenso a lesiones', 'Injury Prone': 'Propenso a lesiones',
+};
+const styleEs = (st: string) => {
+  const plus = st.endsWith('+');
+  const b = st.replace(/\+$/, '');
+  return (STYLE_ES[b] ?? b) + (plus ? '+' : '');
+};
+
+export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
+  const { data, error, reload } = useData<PD>('player', { id }, [id]);
+  const [tab, setTab] = useSticky<'attr' | 'pos' | 'stats' | 'games'>('ptab', 'attr');
+  const [msg, setMsg] = useState<{ t: string; ok: boolean } | null>(null);
+  const [zone, setZone] = useState<string | null>(null);
+  if (!data) return <Loading error={error} />;
+  const p = data;
+  const isGk = p.positions[0] === 'GK';
+  const seenPos = new Set<string>();
+  const posBest = (isGk ? p.zones.filter((z) => z.pos === 'GK') : [...p.zones].filter((z) => z.pos !== 'GK').sort((a, b) => b.best - a.best)).filter((z) => !seenPos.has(z.pos) && seenPos.add(z.pos)).slice(0, 4);
+  return (
+    <div>
+      <Back onBack={nav.back} />
+      <div className="phead2">
+        <div className="pcard">
+          <Ovr v={p.ovr} big />
+          <div className="small">{posEs(p.positions[0]!)}</div>
+        </div>
+        <div>
+          <h1>{p.name}</h1>
+          <div className="small muted">
+            {p.shirt ? `#${p.shirt} · ` : ''}{p.positions.map((x) => posEs(x)).join(' / ')} · {p.age} años · {country(p.nat)} <Cupo c={p.cupo} />
+          </div>
+          <div className="small muted">
+            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'} · {p.height} cm · pie {p.foot === 'I' ? 'izquierdo' : 'derecho'} · pierna mala {'★'.repeat(p.weakFoot)}
+          </div>
+          {p.origin === 'real' && <div className="small"><span className="tag real">Real</span> {p.source}</div>}
+        </div>
+      </div>
+      <div className="kpis">
+        <div><div className="kv">{p.pot}</div><div className="kk">Potencial</div></div>
+        <div><div className="kv">{money(p.value)}</div><div className="kk">Valor</div></div>
+        <div><div className="kv">{money(p.wage)}</div><div className="kk">Sueldo/año</div></div>
+        <div><div className="kv">{p.contract + 1}</div><div className="kk">Contrato</div></div>
+      </div>
+      <div className="cardstats">
+        {isGk
+          ? ([['gk_diving', 'EST'], ['gk_handling', 'PAR'], ['gk_kicking', 'SAQ'], ['gk_reflexes', 'REF'], ['reactions', 'REA'], ['gk_positioning', 'COL']] as const).map(([k, l]) => <div key={k}><b>{p.attrs[k]}</b><small>{l}</small></div>)
+          : (['pac', 'sho', 'pas', 'dri', 'def', 'phy'] as const).map((k) => (
+            <div key={k}><b>{p.card[k]}</b><small>{{ pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k]}</small></div>
+          ))}
+      </div>
+      {(p.loanFrom || p.loanExt) && <p className="small">🔁 {p.loanExt ? `Cedido al ${p.loanExt} (vuelve a final de temporada)` : `Cedido por el ${p.loanFrom!.name} hasta final de temporada`}</p>}
+      {(p.styles.length > 0 || p.eaRoles.length > 0) && (
+        <div className="small styles">
+          {p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}
+          {p.eaRoles.length > 0 && <div className="muted">Roles EA: {p.eaRoles.map(([pos, r, plus]) => `${posEs(pos as Pos)} ${r}${'+'.repeat(plus)}`).join(' · ')}{p.workRate ? ` · ritmo de trabajo ${p.workRate}` : ''}</div>}
+        </div>
+      )}
+      {(p.injury > 0 || p.ban > 0) && <p className="warn small">{p.injury > 0 ? `🚑 ${p.injuryName ?? 'Lesionado'}: ${p.injury} días` : ''}{p.ban > 0 ? ` ⛔ Sancionado ${p.ban} partido(s)` : ''}</p>}
+      <div className="small muted">Mejores posiciones: {posBest.map((z) => `${posEs(z.pos)} ${Math.round(z.best)} (${z.role})`).join(' · ')}</div>
+      <PlayerActions p={p} onMsg={(t, ok) => { setMsg({ t, ok }); reload(); notifyChange(); }} />
+      <Tabs value={tab} onChange={setTab} small options={[['attr', 'Atributos'], ['pos', 'Posiciones'], ['stats', 'Estadísticas'], ['games', 'Partidos']]} />
+      {tab === 'attr' && (
+        <section className="attrs">
+          {(isGk ? [...ATTR_GROUPS.filter(([g]) => g === 'gk'), ...ATTR_GROUPS.filter(([g]) => g !== 'gk')] : ATTR_GROUPS.filter(([g]) => g !== 'gk')).map(([g, label, keys]) => (
+            <div key={g} className="agroup">
+              <h4>{label}</h4>
+              {keys.map((k) => (
+                <div key={k} className="attr">
+                  <span>{ATTR_LABEL[k]}</span>
+                  <div className="ab"><span className={attrColor(p.attrs[k])} style={{ width: `${p.attrs[k]}%` }} /></div>
+                  <span className="av">{p.attrs[k]}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+          {p.trend.length > 1 && <p className="small muted">Evolución de la media: {p.trend.map((t) => `${seasonLabel(t.season)} ${t.ovr}`).join(' → ')}</p>}
+        </section>
+      )}
+      {tab === 'pos' && (
+        <section>
+          <p className="small muted">Media en cada zona con su mejor rol. Toca una zona para ver todos los roles.</p>
+          <svg viewBox="0 0 100 132" className="tpitch">
+            <rect x="0" y="0" width="100" height="132" fill="#2e7a36" rx="2" />
+            <rect x="2" y="2" width="96" height="128" fill="none" stroke="#fff" strokeOpacity="0.5" strokeWidth="0.5" />
+            <line x1="2" y1="66" x2="98" y2="66" stroke="#fff" strokeOpacity="0.5" strokeWidth="0.5" />
+            {p.zones.map((z) => {
+              const x = 12 + z.col * 19, y = 121 - z.row * 21.5;
+              const v = z.best;
+              const col = v >= 80 ? '#2f9e57' : v >= 74 ? '#6fbf5a' : v >= 68 ? '#c7cf5a' : v >= 62 ? '#e4a654' : v >= 55 ? '#e07c52' : '#b9534a';
+              const key = `${z.row}-${z.col}`;
+              return (
+                <g key={key} className="tap" onClick={() => setZone(zone === key ? null : key)}>
+                  <rect x={x - 9.5} y={y - 9} width="19" height="18" rx="2" fill={col} stroke={zone === key ? '#ffd54a' : 'rgba(0,0,0,0.25)'} strokeWidth={zone === key ? 1 : 0.3} />
+                  <text x={x} y={y - 4.3} fontSize="2.8" textAnchor="middle" fill="#111" opacity="0.75">{posEs(z.pos)}</text>
+                  <text x={x} y={y + 1.5} fontSize="6.2" fontWeight="800" textAnchor="middle" fill="#111">{Math.round(v)}</text>
+                  <text x={x} y={y + 6.4} fontSize="2.8" textAnchor="middle" fill="#111">{ROLE[z.roles[0]!.key]!.short}</text>
+                </g>
+              );
+            })}
+          </svg>
+          {zone && (() => {
+            const z = p.zones.find((q) => `${q.row}-${q.col}` === zone)!;
+            return (
+              <div className="lineup">
+                <h4>{POS_NAME[z.pos]}</h4>
+                {z.roles.map((r) => (
+                  <div key={r.key} className="lrow"><span className="nm">{r.name}</span><span className="small muted">{ROLE[r.key]!.desc}</span><b>{Math.round(r.v)}</b></div>
+                ))}
+              </div>
+            );
+          })()}
+          {p.heat.some((v) => v > 0) && (
+            <>
+              <h4>Mapa de calor de la temporada (ataca hacia la derecha)</h4>
+              <HeatMap heat={p.heat} />
+            </>
+          )}
+        </section>
+      )}
+      {tab === 'stats' && (
+        <section>
+          {p.seasons.length === 0 ? <p className="muted">Aún no ha jugado.</p> : (
+            <Table id="pseasons" rows={p.seasons} rowKey={(r) => `${r.season}-${r.comp_id}-${r.club}`} cols={[
+              { key: 's', label: 'Temp.', left: true, value: (r) => Number(r.season), render: (r) => `${seasonLabel(Number(r.season))} ${['', 'LL', '2ª', 'Copa'][Number(r.comp_id)]} ${r.club}` },
+              { key: 'gp', label: 'PJ', value: (r) => Number(r.gp) },
+              { key: 'min', label: 'Min', value: (r) => Number(r.mins) },
+              { key: 'g', label: 'Gol', value: (r) => Number(r.goals) },
+              { key: 'a', label: 'Asis', value: (r) => Number(r.assists) },
+              { key: 'xg', label: 'xG', value: (r) => Number(r.xg), render: (r) => f1(Number(r.xg)) },
+              { key: 'sh', label: 'Tiros', value: (r) => Number(r.shots) },
+              { key: 'kp', label: 'P.clave', value: (r) => Number(r.kp) },
+              { key: 'pp', label: 'Pase %', value: (r) => Number(r.passes_ok) / Math.max(1, Number(r.passes)), render: (r) => pct(Number(r.passes_ok), Number(r.passes)) },
+              { key: 'drb', label: 'Regates', value: (r) => Number(r.drb) },
+              { key: 'tk', label: 'Duelos', value: (r) => Number(r.tkl) },
+              { key: 'int', label: 'Interc.', value: (r) => Number(r.ints) },
+              ...(p.positions[0] === 'GK' ? [{ key: 'sv', label: 'Paradas', value: (r: Record<string, number | string>) => Number(r.saves) }, { key: 'gc', label: 'Encaj.', value: (r: Record<string, number | string>) => Number(r.conceded) }] : []),
+              { key: 'yc', label: '🟨', value: (r) => Number(r.yc) },
+              { key: 'r', label: 'Nota', value: (r) => Number(r.rating), render: (r) => <Rating v={Number(r.rating)} /> },
+            ]} />
+          )}
+        </section>
+      )}
+      {tab === 'games' && (
+        <section>
+          <div className="lineup">
+            {p.games.map((g) => (
+              <div key={String(g.fixture_id)} className="lrow tap" onClick={() => nav.match(Number(g.fixture_id))}>
+                <span className="small muted">{String(g.date)}</span>
+                <span className="nm">{g.home ? 'vs' : '@'} {String(g.vs)}</span>
+                <span className="small">{String(g.hg)}-{String(g.ag)}</span>
+                <span className="small">{Number(g.minutes)}′ {Number(g.goals) ? `⚽${g.goals}` : ''}{Number(g.assists) ? ` 🅰${g.assists}` : ''}</span>
+                <Rating v={Number(g.rating)} />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      <Toast text={msg?.t} ok={msg?.ok} />
+    </div>
+  );
+}
+
+export function HeatMap({ heat }: { heat: number[] }) {
+  const max = Math.max(1, ...heat);
+  return (
+    <svg viewBox="0 0 120 80" className="heat">
+      <rect x="0" y="0" width="120" height="80" fill="#2e7a36" />
+      {heat.map((v, i) => {
+        const cx = i % 12, cy = Math.floor(i / 12);
+        const a = v / max;
+        return <rect key={i} x={cx * 10} y={cy * 10} width="10" height="10" fill={`rgba(255,${Math.round(220 - a * 200)},0,${a * 0.85})`} />;
+      })}
+      <rect x="0.5" y="0.5" width="119" height="79" fill="none" stroke="#fff" strokeOpacity="0.6" strokeWidth="0.6" />
+      <line x1="60" y1="0" x2="60" y2="80" stroke="#fff" strokeOpacity="0.6" strokeWidth="0.6" />
+      <rect x="0.5" y="20" width="18" height="40" fill="none" stroke="#fff" strokeOpacity="0.6" strokeWidth="0.6" />
+      <rect x="101.5" y="20" width="18" height="40" fill="none" stroke="#fff" strokeOpacity="0.6" strokeWidth="0.6" />
+      <circle cx="60" cy="40" r="10" fill="none" stroke="#fff" strokeOpacity="0.6" strokeWidth="0.6" />
+    </svg>
+  );
+}
+
+function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) => void }) {
+  const [fee, setFee] = useState(p.ask);
+  const [wage, setWage] = useState(p.mine ? p.renewDemand : p.demand);
+  const [years, setYears] = useState(3);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  useEffect(() => {
+    setFee(p.ask);
+    setWage(p.mine ? p.renewDemand : p.demand);
+  }, [p.id, p.ask, p.demand, p.renewDemand, p.mine]);
+  if (p.mine) {
+    return (
+      <section className="actions">
+        <div className="row tight">
+          <span>Renovar:</span>
+          <MoneyInput v={wage} onChange={setWage} step={50000} />
+          <span className="small">/año</span>
+          <select value={years} onChange={(e) => setYears(Number(e.target.value))}>{[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y} año{y > 1 ? 's' : ''}</option>)}</select>
+          <button className="small-btn" onClick={async () => {
+            const r = await call<{ ok: boolean; msg: string; counterWage?: number }>('renew', { pid: p.id, wage, years });
+            if (r.counterWage) setWage(r.counterWage);
+            onMsg(r.msg, r.ok);
+          }}>Ofrecer</button>
+        </div>
+        <div className="row tight">
+          <button className="sec small-btn" onClick={async () => { await call('setListed', { pid: p.id, listed: !p.listed }); onMsg(p.listed ? 'Ya no está en venta.' : 'En la lista de transferibles: llegarán ofertas.', true); }}>{p.listed ? 'Quitar de transferibles' : 'Poner en venta'}</button>
+          <button className="dangerBtn small-btn" onClick={() => setConfirm('release')}>Rescindir contrato</button>
+        </div>
+        {confirm === 'release' && <Confirm text={`¿Rescindir el contrato de ${p.short}? Pagarás la mitad de lo que le queda.`} onYes={async () => { setConfirm(null); const m = await call<string>('release', { pid: p.id }); onMsg(m, true); }} onNo={() => setConfirm(null)} />}
+      </section>
+    );
+  }
+  return (
+    <section className="actions">
+      {!p.window && <p className="small muted">El mercado está cerrado (abre del 1 de julio al 1 de septiembre y en enero).</p>}
+      {p.interest && !p.interest.ok && <p className="small warn">{p.interest.why}</p>}
+      <div className="row tight">
+        <span>{p.club ? 'Traspaso' : 'Agente libre'}</span>
+        {p.club && <MoneyInput v={fee} onChange={setFee} step={250000} />}
+        {p.club && <span className="small muted">piden {money(p.ask)}</span>}
+      </div>
+      <div className="row tight">
+        <span>Sueldo</span>
+        <MoneyInput v={wage} onChange={setWage} step={50000} />
+        <span className="small muted">quiere {money(p.demand)}</span>
+        <select value={years} onChange={(e) => setYears(Number(e.target.value))}>{[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y} año{y > 1 ? 's' : ''}</option>)}</select>
+      </div>
+      <button disabled={!p.window} onClick={async () => {
+        const r = await call<{ ok: boolean; msg: string; counterFee?: number; counterWage?: number }>('buy', { pid: p.id, fee: p.club ? fee : 0, wage, years });
+        if (r.counterFee) setFee(r.counterFee);
+        if (r.counterWage) setWage(r.counterWage);
+        onMsg(r.msg, r.ok);
+      }}>Hacer oferta</button>
+    </section>
+  );
+}
+
+export function MoneyInput({ v, onChange, step }: { v: number; onChange: (v: number) => void; step: number }) {
+  return (
+    <span className="kinput">
+      <button className="sec small-btn" onClick={() => onChange(Math.max(0, v - step))}>−</button>
+      <b>{money(v)}</b>
+      <button className="sec small-btn" onClick={() => onChange(v + step)}>+</button>
+    </span>
+  );
+}
+
+/* ================= Competición ================= */
+export type WorldInfo = { l1: string; l1Short: string; l2: string | null; l2Short: string | null; hasL2: boolean; cup: string; cupShort: string; countryEs: string; mode: string; rel1: number; rel2: number; up2Direct: number; playoff: boolean; pool: string | null; euro: [number, number, number]; foreign: { id: number; name: string; short: string; country: string | null; tier: number }[] };
+export function useWorld() {
+  return useData<WorldInfo>('world', {}, []).data;
+}
+export function CompetitionScreen({ nav, myComp }: { nav: Nav; myComp: number }) {
+  const [comp, setComp] = useSticky<number>('comp', myComp);
+  const [view, setView] = useSticky<'table' | 'results' | 'leaders' | 'teams'>('compView', 'table');
+  const w = useWorld();
+  if (!w) return <Loading />;
+  const tabs: [string, string][] = [['1', w.l1Short]];
+  if (w.hasL2 && w.l2Short) tabs.push(['2', w.l2Short]);
+  tabs.push(['3', w.cupShort]);
+  if (w.foreign.length) tabs.push([comp >= 100 ? String(comp) : 'f', 'Otras ligas']);
+  const isForeign = comp >= 100;
+  return (
+    <div>
+      <Tabs value={isForeign ? String(comp) : String(comp)} onChange={(v) => setComp(v === 'f' ? w.foreign[0]!.id : Number(v))} options={tabs} />
+      {isForeign && (
+        <select value={comp} onChange={(e) => setComp(Number(e.target.value))}>
+          {w.foreign.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+      )}
+      {isForeign ? (
+        <>
+          <Tabs value={view === 'leaders' || view === 'teams' ? 'table' : view} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas']]} />
+          {view !== 'results' && <TableView comp={comp} nav={nav} />}
+          {view === 'results' && <RoundsView comp={comp} nav={nav} />}
+          <p className="small muted">Liga simulada en modo rápido (resultados sin estadísticas de jugadores). Sus jugadores están en el mercado.</p>
+        </>
+      ) : comp === 3 ? <CupScreen nav={nav} /> : (
+        <>
+          <Tabs value={view} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas'], ['leaders', 'Líderes'], ['teams', 'Equipos']]} />
+          {view === 'table' && <TableView comp={comp} nav={nav} />}
+          {view === 'results' && <RoundsView comp={comp} nav={nav} />}
+          {view === 'leaders' && <LeadersView comp={comp} nav={nav} />}
+          {view === 'teams' && <TeamStatsView comp={comp} nav={nav} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+type TRow = ReturnType<typeof import('../core/queries').table>[number];
+function TableView({ comp, nav }: { comp: number; nav: Nav }) {
+  const { data, error } = useData<TRow[]>('table', { comp }, [comp]);
+  const w = useWorld();
+  if (!data || !w) return <Loading error={error} />;
+  const n = data.length;
+  const [cl, el, co] = w.euro;
+  const zone = (pos: number) => comp >= 100 ? (pos === 1 ? 'ucl' : '') : comp === 1
+    ? (pos <= cl ? 'ucl' : pos <= cl + el ? 'uel' : pos <= cl + el + co ? 'uecl' : w.rel1 && pos > n - w.rel1 ? 'down' : '')
+    : pos <= w.up2Direct ? 'up' : w.playoff && pos <= w.up2Direct + 4 ? 'po' : w.rel2 && pos > n - w.rel2 ? 'down' : '';
+  const legend = comp >= 100 ? '' : comp === 1
+    ? [cl ? `Champions (1-${cl})` : '', el ? `Europa League (${cl + 1}-${cl + el})` : '', co ? `Conference (${cl + el + co})` : '', w.rel1 ? `descenso (${n - w.rel1 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.'
+    : [`Ascenso directo (1-${w.up2Direct})`, w.playoff ? `play-off (${w.up2Direct + 1}-${w.up2Direct + 4})` : '', w.rel2 ? `descenso a ${w.pool} (${n - w.rel2 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.';
+  return (
+    <>
+      <Table id={`tbl${comp}`} rows={data} rowKey={(r) => r.club_id} highlight={(r) => r.me} onRow={(r) => nav.club(r.club_id)} cols={[
+        { key: 'pos', label: '#', value: (r) => r.pos, asc: true, render: (r) => <span className={`zone ${zone(r.pos)}`}>{r.pos}</span> },
+        { key: 'n', label: 'Equipo', left: true, value: (r) => r.name },
+        { key: 'pj', label: 'PJ', value: (r) => r.pj },
+        { key: 'pg', label: 'G', value: (r) => r.pg },
+        { key: 'pe', label: 'E', value: (r) => r.pe },
+        { key: 'pp', label: 'P', value: (r) => r.pp },
+        { key: 'gf', label: 'GF', value: (r) => r.gf },
+        { key: 'gc', label: 'GC', value: (r) => r.gc },
+        { key: 'dg', label: 'DG', value: (r) => r.gf - r.gc },
+        { key: 'pts', label: 'Pts', value: (r) => r.pts, render: (r) => <b>{r.pts}</b> },
+        { key: 'xg', label: 'xG', value: (r) => r.xgf, render: (r) => f1(r.xgf) },
+        { key: 'xga', label: 'xGC', value: (r) => r.xga, render: (r) => f1(r.xga) },
+        { key: 'f', label: 'Racha', value: (r) => r.form, render: (r) => <span className="form">{r.form.split('').map((c, i) => <i key={i} className={c}>{c}</i>)}</span> },
+      ]} />
+      {legend && <p className="small muted">{legend}</p>}
+    </>
+  );
+}
+
+type Rounds = ReturnType<typeof import('../core/queries').results>;
+function RoundsView({ comp, nav }: { comp: number; nav: Nav }) {
+  const [round, setRound] = useState<number | null>(null);
+  const { data, error } = useData<Rounds>('results', { comp, round }, [comp, round]);
+  if (!data) return <Loading error={error} />;
+  const i = data.rounds.findIndex((r) => r.round === data.round);
+  return (
+    <section>
+      <div className="row tight">
+        <button className="sec small-btn" disabled={i <= 0} onClick={() => setRound(data.rounds[i - 1]!.round)}>‹</button>
+        <select value={data.round} onChange={(e) => setRound(Number(e.target.value))}>{data.rounds.map((r) => <option key={r.round} value={r.round}>{r.label}</option>)}</select>
+        <button className="sec small-btn" disabled={i >= data.rounds.length - 1} onClick={() => setRound(data.rounds[i + 1]!.round)}>›</button>
+      </div>
+      <FixtureList list={data.fixtures} onOpen={nav.match} />
+    </section>
+  );
+}
+
+type Lead = ReturnType<typeof import('../core/queries').leaders>[number];
+function LeadersView({ comp, nav }: { comp: number; nav: Nav }) {
+  const [stat, setStat] = useSticky('leadStat', 'goals');
+  const { data, error } = useData<Lead[]>('leaders', { comp, stat }, [comp, stat]);
+  const opts: [string, string][] = [['goals', 'Goles'], ['assists', 'Asistencias'], ['ga', 'Gol+asist.'], ['rating', 'Nota media'], ['xg', 'xG'], ['key_passes', 'Pases clave'], ['dribbles', 'Regates'], ['tackles', 'Duelos ganados'], ['interceptions', 'Intercepciones'], ['clean', 'Porterías a cero'], ['saves', 'Paradas'], ['passes', 'Pases buenos'], ['yellow', 'Amarillas']];
+  return (
+    <section>
+      <select value={stat} onChange={(e) => setStat(e.target.value)}>{opts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      {!data ? <Loading error={error} /> : (
+        <ol className="leaders">
+          {data.map((l) => (
+            <li key={l.id} className={`tap ${l.me ? 'me' : ''}`} onClick={() => nav.player(l.id)}>
+              <span>{l.short} <small className="muted">{l.club} · {posEs(l.pos)} · {l.gp} PJ</small></span>
+              <b>{stat === 'rating' ? f2(l.v) : stat === 'xg' ? f1(l.v) : f0(l.v)}</b>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+type TS = ReturnType<typeof import('../core/queries').teamStats>[number];
+function TeamStatsView({ comp, nav }: { comp: number; nav: Nav }) {
+  const { data, error } = useData<TS[]>('teamStats', { comp }, [comp]);
+  if (!data) return <Loading error={error} />;
+  const per = (r: TS, k: string) => (r[k as keyof TS] as number) / Math.max(1, r.gp);
+  return (
+    <Table id={`ts${comp}`} rows={data} rowKey={(r) => r.id} highlight={(r) => r.me} onRow={(r) => nav.club(r.id)} defaultSort={{ key: 'xg', desc: true }} cols={[
+      { key: 'n', label: 'Equipo', left: true, value: (r) => r.short },
+      { key: 'gf', label: 'GF', value: (r) => r.gf },
+      { key: 'ga', label: 'GC', value: (r) => r.ga },
+      { key: 'xg', label: 'xG', value: (r) => r.xg, render: (r) => f1(r.xg) },
+      { key: 'xga', label: 'xGC', value: (r) => r.xga, render: (r) => f1(r.xga) },
+      { key: 'pos', label: 'Pos %', value: (r) => r.poss, render: (r) => f0(r.poss) },
+      { key: 'sh', label: 'Tiros/p', value: (r) => per(r, 'shots'), render: (r) => f1(per(r, 'shots')) },
+      { key: 'pp', label: 'Pase %', value: (r) => r.passOk / Math.max(1, r.pass), render: (r) => pct(r.passOk, r.pass) },
+      { key: 'cs', label: 'P. a 0', value: (r) => r.clean },
+      { key: 'y', label: '🟨', value: (r) => r.yellow },
+      { key: 'r', label: '🟥', value: (r) => r.red },
+    ]} />
+  );
+}
+
+type Cup = ReturnType<typeof import('../core/queries').cupView>;
+function CupScreen({ nav }: { nav: Nav }) {
+  const { data, error } = useData<Cup>('cup', {}, []);
+  if (!data) return <Loading error={error} />;
+  return (
+    <div>
+      {data.map((r) => (
+        <section key={r.name}>
+          <h3>{r.name}</h3>
+          <FixtureList list={r.games} onOpen={nav.match} />
+        </section>
+      ))}
+      <p className="small muted">Eliminatorias a partido único; en las primeras rondas juega en casa el de menor categoría. Si hay empate, prórroga y penaltis. Final en La Cartuja.</p>
+    </div>
+  );
+}
+
+/* ================= Partido ================= */
+type MD = NonNullable<ReturnType<typeof import('../core/queries').matchDetail>>;
+export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
+  const { data, error } = useData<MD>('match', { id }, [id]);
+  const [tab, setTab] = useState<'stats' | 'players' | 'events'>('stats');
+  if (!data) return <Loading error={error} />;
+  const st = data.stats;
+  const s = st?.st as { goals: number; shots: number; sot: number; xg: number; poss: number; passes: number; passes_ok: number; corners: number; fouls: number; yellow: number; red: number; offsides: number; saves: number; tackles: number; bigChances: number }[] | undefined;
+  const goals = (st?.goals ?? []) as { m: string; t: number; p: number; a: number | null }[];
+  return (
+    <div>
+      <Back onBack={nav.back} />
+      <section className="hero">
+        <div className="small muted">{data.compName} · {data.label} · {data.date}</div>
+        <div className="vsline big">
+          <span className="tm tap" onClick={() => nav.club(data.home.id)}><Shirt kit={data.home.kit} size={30} /><b>{data.home.name}</b></span>
+          <span className="vs"><b className="score">{data.hg}-{data.ag}</b>{data.hp !== null && <small> ({data.hp}-{data.ap} pen.)</small>}</span>
+          <span className="tm tap" onClick={() => nav.club(data.away.id)}><Shirt kit={data.away.kit} size={30} /><b>{data.away.name}</b></span>
+        </div>
+        <div className="goals small">
+          <div>{goals.filter((g) => g.t === 0).map((g, i) => <div key={i}>⚽ {data.names[g.p] ?? '?'} {g.m}</div>)}</div>
+          <div style={{ textAlign: 'right' }}>{goals.filter((g) => g.t === 1).map((g, i) => <div key={i}>{g.m} {data.names[g.p] ?? '?'} ⚽</div>)}</div>
+        </div>
+      </section>
+      <Tabs value={tab} onChange={setTab} small options={[['stats', 'Estadísticas'], ['players', 'Jugadores'], ['events', 'Relato']]} />
+      {tab === 'stats' && s && (
+        <section>
+          {([['Posesión', 'poss', '%'], ['xG', 'xg', ''], ['Tiros', 'shots', ''], ['A puerta', 'sot', ''], ['Ocasiones claras', 'bigChances', ''], ['Pases', 'passes', ''], ['Córners', 'corners', ''], ['Faltas', 'fouls', ''], ['Fueras de juego', 'offsides', ''], ['Paradas', 'saves', ''], ['Amarillas', 'yellow', ''], ['Rojas', 'red', '']] as [string, keyof (typeof s)[0], string][]).map(([l, k, u]) => {
+            const a = Number(s[0]![k]), b = Number(s[1]![k]);
+            return (
+              <div key={l} className="cmpline">
+                <span>{k === 'xg' ? f2(a) : f0(a)}{u}</span>
+                <div><small>{l}</small><div className="dual"><i className="l" style={{ width: `${(a / Math.max(1e-9, a + b)) * 100}%`, background: data.home.kit.shirt }} /><i className="r" style={{ width: `${(b / Math.max(1e-9, a + b)) * 100}%`, background: data.away.kit.shirt }} /></div></div>
+                <span>{k === 'xg' ? f2(b) : f0(b)}{u}</span>
+              </div>
+            );
+          })}
+          {st?.xg && <XgFlow flow={st.xg} home={data.home.kit.shirt} away={data.away.kit.shirt} />}
+        </section>
+      )}
+      {tab === 'players' && (
+        <>
+          {[data.home, data.away].map((club) => (
+            <section key={club.id}>
+              <h3><Shirt kit={club.kit} size={18} /> {club.name}</h3>
+              <div className="lineup">
+                {data.players.filter((p) => Number(p.club_id) === club.id).map((p) => (
+                  <div key={String(p.player_id)} className={`lrow tap ${Number(p.started) ? '' : 'sub'}`} onClick={() => nav.player(Number(p.player_id))}>
+                    <span className="num">{String(p.shirt ?? '')}</span>
+                    <span className="pp">{posEs(String(p.pos))}</span>
+                    <span className="nm">{String(p.short)}{Number(p.goals) ? ` ⚽${Number(p.goals) > 1 ? '×' + p.goals : ''}` : ''}{Number(p.assists) ? ` 🅰` : ''}{Number(p.yellow) ? ' 🟨' : ''}{Number(p.red) ? ' 🟥' : ''}{st?.motm === Number(p.player_id) ? ' ⭐' : ''}</span>
+                    <span className="small muted">{String(p.minutes)}′</span>
+                    <Rating v={Number(p.rating)} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </>
+      )}
+      {tab === 'events' && (
+        <section>
+          {st?.ev ? (
+            <ul className="feed">
+              {(st.ev as { m: string; k: string; tm: number; x: string }[]).filter((e) => e.k !== 'foul').map((e, i) => (
+                <li key={i} className={e.k}><span className="t">{e.m}</span><span>{e.x}</span></li>
+              ))}
+            </ul>
+          ) : <p className="muted small">El relato completo solo se guarda de tus partidos.</p>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function XgFlow({ flow, home, away }: { flow: [number, number, number][]; home: string; away: string }) {
+  const maxT = Math.max(90, ...flow.map((f) => f[0]));
+  const maxX = Math.max(1, ...flow.map((f) => Math.max(f[1], f[2])));
+  const path = (k: 1 | 2) => flow.map((f, i) => `${i ? 'L' : 'M'}${(f[0] / maxT) * 100},${40 - (f[k] / maxX) * 36}`).join(' ');
+  return (
+    <div>
+      <h4>Evolución del xG</h4>
+      <svg viewBox="0 0 100 42" className="xgflow">
+        <rect x="0" y="0" width="100" height="42" fill="var(--card2)" />
+        <line x1="50" y1="0" x2="50" y2="42" stroke="var(--line)" strokeWidth="0.3" />
+        <path d={path(1)} fill="none" stroke={home} strokeWidth="1.2" />
+        <path d={path(2)} fill="none" stroke={away} strokeWidth="1.2" strokeDasharray="2 1" />
+      </svg>
+    </div>
+  );
+}
+
+/* ================= Club ================= */
+type CI = ReturnType<typeof import('../core/queries').clubInfo>;
+export function ClubScreen({ id, nav }: { id: number; nav: Nav }) {
+  const { data, error } = useData<CI>('clubInfo', { id }, [id]);
+  const [tab, setTab] = useState<'squad' | 'info' | 'cal'>('squad');
+  if (!data) return <Loading error={error} />;
+  return (
+    <div>
+      <Back onBack={nav.back} />
+      <div className="club-head">
+        <Shirt kit={data.kit.home} size={44} />
+        <div>
+          <h1>{data.full}</h1>
+          <div className="small muted">{data.city} · {data.stadium} ({f0(data.capacity)}) · nivel {data.level}</div>
+          <div className="small muted">{data.compName}{data.coach ? ` · entrenador: ${data.coach.name} (${data.coach.overall}, ${data.coach.formation})` : ''}{data.rival ? ` · rival: ${data.rival}` : ''}</div>
+          <div className="small muted">{data.style}</div>
+        </div>
+      </div>
+      <Tabs value={tab} onChange={setTab} small options={[['squad', 'Plantilla'], ['cal', 'Calendario'], ['info', 'Historia y finanzas']]} />
+      {tab === 'squad' && <SquadScreen clubId={id} nav={nav} />}
+      {tab === 'squad' && data.loaned.length > 0 && (
+        <section>
+          <h4>Cedidos ({data.loaned.length})</h4>
+          <ul className="plain">{data.loaned.map((l) => <li key={l.id} className="tap" onClick={() => nav.player(l.id)}><b>{l.short}</b> <span className="small muted">{posEs(l.pos)} · {l.ovr}/{l.pot} · {l.age} años · en {l.at}</span></li>)}</ul>
+        </section>
+      )}
+      {tab === 'cal' && <CalendarView clubId={id} nav={nav} />}
+      {tab === 'info' && (
+        <section>
+          <div className="moneybar">
+            <span><small className="muted">Fichajes</small><b>{money(data.budget)}</b></span>
+            <span><small className="muted">Sueldos</small><b>{money(data.wages)}</b></span>
+            <span><small className="muted">Límite</small><b>{money(data.wageBudget)}</b></span>
+          </div>
+          <h4>Historial en el juego</h4>
+          {data.hist.length === 0 && <p className="muted small">Aún no ha terminado ninguna temporada.</p>}
+          <ul className="plain">{data.hist.map((h) => <li key={`${h.season}-${h.comp_id}`}>{seasonLabel(h.season)}: {h.pos}º en {h.compName} ({h.pts} pts)</li>)}</ul>
+          {data.cups.length > 0 && <p>🏆 Copa: {data.cups.map((s) => seasonLabel(s)).join(', ')}</p>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function CalendarView({ clubId, nav }: { clubId: number; nav: Nav }) {
+  const { data, error } = useData<FixtureView[]>('calendar', { clubId }, [clubId]);
+  if (!data) return <Loading error={error} />;
+  return <section><FixtureList list={data} me={clubId} onOpen={nav.match} /></section>;
+}
+
+/* ================= Mercado ================= */
+type SP = ReturnType<typeof import('../core/queries').searchPlayers>[number];
+export function MarketScreen({ nav }: { nav: Nav }) {
+  const [tab, setTab] = useSticky<'search' | 'offers' | 'moves'>('mkTab', 'search');
+  return (
+    <div>
+      <Tabs value={tab} onChange={setTab} options={[['search', 'Buscar'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
+      {tab === 'search' && <Search nav={nav} />}
+      {tab === 'offers' && <Offers nav={nav} />}
+      {tab === 'moves' && <Moves nav={nav} />}
+    </div>
+  );
+}
+
+function Search({ nav }: { nav: Nav }) {
+  const [q, setQ] = useSticky('mkQ', { text: '', pos: [] as string[], minOvr: 0, maxAge: 0, maxValue: 0, where: 'all' as string });
+  const world = useWorld();
+  const args = useMemo(() => ({ text: q.text || undefined, pos: q.pos, minOvr: q.minOvr || undefined, maxAge: q.maxAge || undefined, maxValue: q.maxValue || undefined, where: q.where }), [q]);
+  const { data, error } = useData<SP[]>('search', args, [JSON.stringify(args)]);
+  const POS: Pos[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
+  return (
+    <section>
+      <input type="text" placeholder="Nombre…" value={q.text} onChange={(e) => setQ({ ...q, text: e.target.value })} />
+      <div className="chips wrap">
+        {POS.map((p) => <button key={p} className={`chip ${q.pos.includes(p) ? 'on' : ''}`} onClick={() => setQ({ ...q, pos: q.pos.includes(p) ? q.pos.filter((x) => x !== p) : [...q.pos, p] })}>{posEs(p)}</button>)}
+      </div>
+      <div className="filters">
+        <select value={q.where} onChange={(e) => setQ({ ...q, where: e.target.value as typeof q.where })}>
+          <option value="all">Mi país</option><option value="l1">1.ª división</option><option value="l2">2.ª división</option><option value="foreign">Resto del mundo</option>{(world?.foreign ?? []).map((f) => <option key={f.id} value={`c${f.id}`}>{f.name}</option>)}<option value="free">Agentes libres</option><option value="listed">Transferibles</option>
+        </select>
+        <select value={q.minOvr} onChange={(e) => setQ({ ...q, minOvr: Number(e.target.value) })}>
+          <option value={0}>Cualquier media</option>{[60, 65, 70, 75, 80, 85].map((v) => <option key={v} value={v}>Media ≥ {v}</option>)}
+        </select>
+        <select value={q.maxAge} onChange={(e) => setQ({ ...q, maxAge: Number(e.target.value) })}>
+          <option value={0}>Cualquier edad</option>{[21, 23, 25, 28, 31].map((v) => <option key={v} value={v}>≤ {v} años</option>)}
+        </select>
+        <select value={q.maxValue} onChange={(e) => setQ({ ...q, maxValue: Number(e.target.value) })}>
+          <option value={0}>Cualquier valor</option>{[5e5, 1e6, 3e6, 5e6, 1e7, 2e7, 5e7].map((v) => <option key={v} value={v}>≤ {money(v)}</option>)}
+        </select>
+      </div>
+      {!data ? <Loading error={error} /> : (
+        <Table id="search" rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} page={60} cols={[
+          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span>{r.short}{r.listed ? ' 💲' : ''}</span> },
+          { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} /> },
+          { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
+          { key: 'pot', label: 'Pot', value: (r) => r.pot },
+          { key: 'age', label: 'Edad', value: (r) => r.age },
+          { key: 'club', label: 'Club', left: true, value: (r) => r.club ?? 'Libre' },
+          { key: 'val', label: 'Valor', value: (r) => r.value, render: (r) => money(r.value) },
+          { key: 'cupo', label: 'Cupo', value: (r) => r.cupo, render: (r) => <Cupo c={r.cupo} /> },
+        ]} />
+      )}
+    </section>
+  );
+}
+
+type Off = ReturnType<typeof import('../core/queries').offers>[number];
+function Offers({ nav }: { nav: Nav }) {
+  const { data, error, reload } = useData<Off[]>('offers', {}, []);
+  const [msg, setMsg] = useState<string | null>(null);
+  if (!data) return <Loading error={error} />;
+  return (
+    <section>
+      {data.length === 0 && <p className="muted">No hay ofertas pendientes. Pon jugadores en venta desde su ficha para recibirlas.</p>}
+      {data.map((o) => (
+        <div key={o.id} className="offer">
+          <div><b className="tap" onClick={() => nav.player(o.player_id)}>{o.short}</b> · {o.club} ofrece <b>{money(o.fee)}</b> <span className="muted small">(valor {money(o.value)})</span></div>
+          <div className="row tight">
+            <button className="small-btn" onClick={async () => { setMsg(await call<string>('acceptOffer', { id: o.id, accept: true })); reload(); notifyChange(); }}>Aceptar</button>
+            <button className="sec small-btn" onClick={async () => { setMsg(await call<string>('acceptOffer', { id: o.id, accept: false })); reload(); }}>Rechazar</button>
+          </div>
+        </div>
+      ))}
+      <Toast text={msg} />
+    </section>
+  );
+}
+
+type Mv = ReturnType<typeof import('../core/queries').transfers>[number];
+function Moves({ nav }: { nav: Nav }) {
+  const { data, error } = useData<Mv[]>('transfers', {}, []);
+  if (!data) return <Loading error={error} />;
+  void nav;
+  return (
+    <section>
+      {data.length === 0 && <p className="muted">Aún no hay movimientos esta temporada.</p>}
+      <div className="lineup">
+        {data.map((t) => (
+          <div key={t.id} className="lrow">
+            <span className="small muted">{t.date}</span>
+            <span className="nm">{t.short} <small className="muted">({t.ovr})</small></span>
+            <span className="small">{t.from_c ?? 'Libre'} → {t.to_c ?? 'Libre'}</span>
+            <b className="small">{t.fee ? money(t.fee) : t.kind}</b>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+export { f2 };

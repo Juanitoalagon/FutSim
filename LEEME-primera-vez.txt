@@ -1,0 +1,9 @@
+FutSim 1.1.0
+
+1. Descomprime el zip.
+2. Crea un repositorio nuevo en GitHub (por ejemplo FutSim) y sube TODO el contenido (incluida la carpeta docs).
+   No subas el archivo de plantillas reales (futsim-plantillas-*.json): es solo para tu móvil.
+3. Settings > Pages > Deploy from a branch > main > /docs > Save.
+4. Abre https://juanitoalagon.github.io/FutSim/ en Chrome del móvil y "Añadir a pantalla de inicio".
+
+Plantillas reales: pantalla de inicio > Con plantillas reales > Elegir archivo (el que genera tools/extraer-fifacm.js; ver README.md).

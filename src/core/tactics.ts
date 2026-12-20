@@ -1,0 +1,313 @@
+/**
+ * Formaciones, roles e instrucciones. Los roles tienen su propia media (no es lo mismo un lateral
+ * defensivo que uno ofensivo) y cambian cómo se mueve el jugador en el motor.
+ */
+import { type AttrKey, type Attrs, type Foot, type Pos, familiarity, zonePos } from './attributes';
+
+export interface RoleDef {
+  key: string;
+  name: string;
+  short: string;
+  /** Posiciones donde tiene sentido. */
+  pos: Pos[];
+  w: Partial<Record<AttrKey, number>>;
+  /** Comportamiento en el motor (0-1). */
+  b: { up: number; wide: number; inside: number; deep: number; back: number; shoot: number; dribble: number; cross: number; through: number; runs: number };
+  desc: string;
+}
+
+const B = (o: Partial<RoleDef['b']>): RoleDef['b'] => ({ up: 0.5, wide: 0.5, inside: 0, deep: 0, back: 0.5, shoot: 0.5, dribble: 0.5, cross: 0.5, through: 0.5, runs: 0.5, ...o });
+
+export const ROLES: RoleDef[] = [
+  { key: 'gk', name: 'Portero', short: 'POR', pos: ['GK'], w: { gk_diving: 1, gk_handling: 1, gk_positioning: 1, gk_reflexes: 1, reactions: 0.5 }, b: B({ up: 0 }), desc: 'Se queda bajo palos.' },
+  { key: 'skgk', name: 'Portero líbero', short: 'PLI', pos: ['GK'], w: { gk_diving: 0.8, gk_handling: 0.8, gk_positioning: 1, gk_reflexes: 0.9, gk_kicking: 0.8, short_passing: 0.6, reactions: 0.6, sprint_speed: 0.3 }, b: B({ up: 0.35 }), desc: 'Juega adelantado y participa en la salida.' },
+
+  { key: 'cb', name: 'Central', short: 'DFC', pos: ['CB'], w: { def_awareness: 1, standing_tackle: 1, sliding_tackle: 0.7, heading: 0.7, strength: 0.6, interceptions: 0.8, jumping: 0.3 }, b: B({ up: 0.1, back: 1 }), desc: 'Defiende su zona y despeja sin riesgos.' },
+  { key: 'bpd', name: 'Central con salida', short: 'DFS', pos: ['CB'], w: { def_awareness: 0.9, standing_tackle: 0.9, interceptions: 0.8, short_passing: 0.8, long_passing: 0.7, vision: 0.5, ball_control: 0.6, composure: 0.6 }, b: B({ up: 0.15, back: 1, through: 0.7 }), desc: 'Saca el balón jugado y busca pases entre líneas.' },
+  { key: 'stp', name: 'Central agresivo', short: 'DFA', pos: ['CB'], w: { standing_tackle: 1, aggression: 0.8, strength: 0.8, sprint_speed: 0.4, def_awareness: 0.7, heading: 0.6, interceptions: 0.7 }, b: B({ up: 0.2, back: 1 }), desc: 'Sale a anticipar al delantero aunque deje hueco.' },
+
+  { key: 'dfb', name: 'Lateral defensivo', short: 'LDF', pos: ['LB', 'RB'], w: { def_awareness: 1, standing_tackle: 1, sliding_tackle: 0.8, interceptions: 0.8, heading: 0.4, strength: 0.4, sprint_speed: 0.4 }, b: B({ up: 0.15, wide: 0.6, back: 1, cross: 0.3, dribble: 0.2 }), desc: 'Apenas sube: primero defender. Puede cerrar de central.' },
+  { key: 'fb', name: 'Lateral', short: 'LAT', pos: ['LB', 'RB'], w: { standing_tackle: 0.8, sliding_tackle: 0.7, interceptions: 0.7, def_awareness: 0.7, crossing: 0.6, stamina: 0.6, sprint_speed: 0.6, short_passing: 0.5 }, b: B({ up: 0.45, wide: 0.8, back: 0.9 }), desc: 'Sube cuando toca y vuelve.' },
+  { key: 'wb', name: 'Lateral ofensivo', short: 'LOF', pos: ['LB', 'RB', 'LWB', 'RWB'], w: { crossing: 1, stamina: 0.9, sprint_speed: 0.8, acceleration: 0.6, dribbling: 0.6, short_passing: 0.5, standing_tackle: 0.5, interceptions: 0.4 }, b: B({ up: 0.8, wide: 1, back: 0.7, cross: 0.9, dribble: 0.6, runs: 0.8 }), desc: 'Pisa campo contrario y centra; casi de extremo.' },
+  { key: 'ifb', name: 'Lateral por dentro', short: 'LIN', pos: ['LB', 'RB'], w: { short_passing: 0.9, vision: 0.6, ball_control: 0.7, interceptions: 0.7, standing_tackle: 0.7, def_awareness: 0.6, composure: 0.5 }, b: B({ up: 0.45, wide: 0.2, inside: 0.8, back: 0.9, cross: 0.2 }), desc: 'Se mete en el centro del campo al atacar.' },
+  { key: 'cwb', name: 'Carrilero', short: 'CAR', pos: ['LWB', 'RWB', 'LM', 'RM'], w: { stamina: 1, crossing: 0.9, sprint_speed: 0.8, dribbling: 0.6, standing_tackle: 0.5, interceptions: 0.5, acceleration: 0.5 }, b: B({ up: 0.85, wide: 1, back: 0.8, cross: 0.9, runs: 0.8 }), desc: 'Hace toda la banda, arriba y abajo.' },
+
+  { key: 'dm', name: 'Pivote defensivo', short: 'PIV', pos: ['CDM'], w: { def_awareness: 1, interceptions: 1, standing_tackle: 0.9, strength: 0.5, short_passing: 0.6, stamina: 0.4 }, b: B({ up: 0.15, back: 1, shoot: 0.2, dribble: 0.2, through: 0.3 }), desc: 'Protege a la defensa; no se suma al ataque.' },
+  { key: 'dlp', name: 'Organizador', short: 'ORG', pos: ['CDM', 'CM'], w: { short_passing: 1, long_passing: 0.9, vision: 1, ball_control: 0.6, composure: 0.6, interceptions: 0.3 }, b: B({ up: 0.3, back: 0.7, through: 1, deep: 0.4, shoot: 0.3 }), desc: 'Pide el balón atrás y lanza a los de arriba.' },
+  { key: 'bwm', name: 'Recuperador', short: 'REC', pos: ['CDM', 'CM'], w: { standing_tackle: 1, aggression: 0.9, stamina: 0.8, interceptions: 0.8, strength: 0.6, sprint_speed: 0.3 }, b: B({ up: 0.3, back: 1, shoot: 0.2, through: 0.3 }), desc: 'Presiona y roba; muy agresivo.' },
+  { key: 'b2b', name: 'Box to box', short: 'B2B', pos: ['CM'], w: { stamina: 1, short_passing: 0.7, standing_tackle: 0.6, interceptions: 0.5, positioning: 0.5, long_shots: 0.4, sprint_speed: 0.4, ball_control: 0.5 }, b: B({ up: 0.65, back: 0.85, runs: 0.7, shoot: 0.55 }), desc: 'Llega al área y vuelve a defender.' },
+  { key: 'cm', name: 'Mediocentro', short: 'MC', pos: ['CM'], w: { short_passing: 1, ball_control: 0.8, vision: 0.6, long_passing: 0.5, interceptions: 0.5, standing_tackle: 0.4, stamina: 0.5 }, b: B({ up: 0.5, back: 0.7 }), desc: 'Equilibrio: mueve el balón y ayuda atrás.' },
+  { key: 'mez', name: 'Interior llegador', short: 'INT', pos: ['CM'], w: { dribbling: 0.9, ball_control: 0.8, short_passing: 0.7, positioning: 0.7, finishing: 0.5, vision: 0.6, acceleration: 0.4 }, b: B({ up: 0.75, back: 0.5, inside: 0.2, wide: 0.6, runs: 0.8, shoot: 0.6, dribble: 0.7 }), desc: 'Pisa área por el carril interior.' },
+
+  { key: 'wm', name: 'Interior de banda', short: 'MB', pos: ['LM', 'RM'], w: { crossing: 0.8, short_passing: 0.8, stamina: 0.8, dribbling: 0.6, standing_tackle: 0.4, sprint_speed: 0.5 }, b: B({ up: 0.55, wide: 0.85, back: 0.8, cross: 0.7 }), desc: 'Banda con trabajo defensivo.' },
+  { key: 'w', name: 'Extremo', short: 'EXT', pos: ['LM', 'RM', 'LW', 'RW'], w: { crossing: 1, dribbling: 1, sprint_speed: 0.9, acceleration: 0.8, agility: 0.5, ball_control: 0.6 }, b: B({ up: 0.8, wide: 1, back: 0.35, cross: 1, dribble: 0.9, runs: 0.6, shoot: 0.6 }), desc: 'Abierto, encara y centra.' },
+  { key: 'iw', name: 'Extremo a pierna cambiada', short: 'EXI', pos: ['LM', 'RM', 'LW', 'RW'], w: { dribbling: 1, finishing: 0.7, long_shots: 0.6, ball_control: 0.8, acceleration: 0.7, agility: 0.6, vision: 0.5, curve: 0.4 }, b: B({ up: 0.8, wide: 0.6, inside: 0.7, back: 0.35, cross: 0.35, dribble: 0.9, shoot: 0.9 }), desc: 'Recorta hacia dentro para tirar o filtrar.' },
+  { key: 'if', name: 'Delantero de banda', short: 'DBA', pos: ['LW', 'RW'], w: { finishing: 1, positioning: 0.8, dribbling: 0.8, acceleration: 0.7, sprint_speed: 0.7, composure: 0.5 }, b: B({ up: 0.9, wide: 0.45, inside: 0.8, back: 0.25, shoot: 1, runs: 0.9, cross: 0.3 }), desc: 'Ataca el espacio entre central y lateral.' },
+
+  { key: 'am', name: 'Mediapunta', short: 'MP', pos: ['CAM'], w: { short_passing: 0.9, vision: 0.9, ball_control: 0.9, dribbling: 0.7, long_shots: 0.5, finishing: 0.5 }, b: B({ up: 0.6, back: 0.45, through: 0.9, shoot: 0.3, runs: 0.3 }), desc: 'Juega entre líneas y da el último pase.' },
+  { key: 'tre', name: 'Enganche', short: 'ENG', pos: ['CAM', 'CF'], w: { vision: 1, ball_control: 1, dribbling: 0.9, short_passing: 0.8, composure: 0.6, curve: 0.3 }, b: B({ up: 0.6, back: 0.15, through: 1, dribble: 0.8, shoot: 0.3, runs: 0.25 }), desc: 'Libertad total en ataque; no defiende.' },
+  { key: 'ss', name: 'Segundo delantero', short: 'SD', pos: ['CAM', 'CF', 'ST'], w: { finishing: 0.9, positioning: 0.9, acceleration: 0.6, dribbling: 0.6, composure: 0.5, ball_control: 0.5 }, b: B({ up: 0.9, back: 0.35, runs: 0.9, shoot: 0.85 }), desc: 'Llega desde atrás al área.' },
+
+  { key: 'af', name: 'Delantero centro', short: 'DC', pos: ['ST', 'CF'], w: { finishing: 1, positioning: 0.9, shot_power: 0.6, ball_control: 0.6, heading: 0.5, acceleration: 0.4, sprint_speed: 0.4, composure: 0.5 }, b: B({ up: 1, back: 0.3, shoot: 0.7, runs: 0.75 }), desc: 'Referencia completa en ataque.' },
+  { key: 'tm', name: 'Ariete', short: 'ARI', pos: ['ST', 'CF'], w: { heading: 1, strength: 1, jumping: 0.8, finishing: 0.7, ball_control: 0.4, positioning: 0.5 }, b: B({ up: 1, back: 0.25, shoot: 0.8, runs: 0.3, dribble: 0.2 }), desc: 'Gana duelos aéreos y la aguanta.' },
+  { key: 'pch', name: 'Cazagoles', short: 'CAZ', pos: ['ST', 'CF'], w: { finishing: 1, positioning: 1, acceleration: 0.7, composure: 0.6, reactions: 0.6 }, b: B({ up: 1, back: 0.1, shoot: 1, runs: 1, dribble: 0.3, through: 0.2 }), desc: 'Vive en el área y ataca la espalda.' },
+  { key: 'f9', name: 'Falso 9', short: 'F9', pos: ['ST', 'CF'], w: { ball_control: 1, short_passing: 0.9, vision: 0.9, dribbling: 0.8, finishing: 0.6, composure: 0.5 }, b: B({ up: 0.75, deep: 0.8, back: 0.4, through: 0.9, shoot: 0.6, runs: 0.3 }), desc: 'Baja a recibir y arrastra a los centrales.' },
+];
+export const ROLE: Record<string, RoleDef> = Object.fromEntries(ROLES.map((r) => [r.key, r]));
+const RSUM: Record<string, number> = {};
+for (const r of ROLES) RSUM[r.key] = Object.values(r.w).reduce((a, b) => a + (b ?? 0), 0);
+
+/** Roles posibles en una posición. */
+export function rolesFor(pos: Pos): RoleDef[] {
+  const p = pos === 'CF' ? 'ST' : pos;
+  return ROLES.filter((r) => r.pos.includes(p) || r.pos.includes(pos));
+}
+export function defaultRole(pos: Pos): string {
+  return ({ GK: 'gk', CB: 'cb', LB: 'fb', RB: 'fb', LWB: 'cwb', RWB: 'cwb', CDM: 'dm', CM: 'cm', LM: 'wm', RM: 'wm', CAM: 'am', LW: 'w', RW: 'w', ST: 'af', CF: 'af' } as Record<Pos, string>)[pos];
+}
+
+/** Media del jugador en un rol y una posición (atributos del rol + familiaridad + pie). */
+export function roleRating(a: Attrs, listed: Pos[], pos: Pos, roleKey: string, foot: Foot = 'D', weakFoot = 3): number {
+  const r = ROLE[roleKey]!;
+  let s = 0;
+  for (const k in r.w) s += (a[k as AttrKey] ?? 50) * (r.w[k as AttrKey] ?? 0);
+  let base = s / RSUM[r.key]!;
+  const fam = familiarity(listed, pos);
+  // el pie importa más en los roles de centrar que en los de recortar
+  const left = pos === 'LB' || pos === 'LWB' || pos === 'LM' || pos === 'LW';
+  const right = pos === 'RB' || pos === 'RWB' || pos === 'RM' || pos === 'RW';
+  const inverted = (left && foot === 'D') || (right && foot === 'I');
+  if (left || right) {
+    const crossRole = r.b.cross >= 0.7;
+    const cutRole = r.b.inside >= 0.6;
+    if (inverted && crossRole) base -= (5 - weakFoot) * 0.9;
+    if (inverted && cutRole) base += 1.2;
+    if (!inverted && cutRole) base -= (5 - weakFoot) * 0.6;
+  }
+  return base * (0.7 + 0.3 * fam);
+}
+
+export interface ZoneInfo {
+  row: number;
+  col: number;
+  pos: Pos;
+  best: number;
+  role: string;
+  roles: { key: string; name: string; v: number }[];
+}
+/** Mapa de calor del jugador: media en cada zona de la pizarra con su mejor rol. */
+export function zoneMap(a: Attrs, listed: Pos[], foot: Foot, weakFoot: number): ZoneInfo[] {
+  const out: ZoneInfo[] = [];
+  for (let row = 0; row < 6; row++)
+    for (let col = 0; col < 5; col++) {
+      const pos = zonePos(row, col);
+      if (!pos) continue;
+      const roles = rolesFor(pos).map((r) => ({ key: r.key, name: r.name, v: roleRating(a, listed, pos, r.key, foot, weakFoot) })).sort((x, y) => y.v - x.v);
+      out.push({ row, col, pos, best: roles[0]!.v, role: roles[0]!.name, roles });
+    }
+  return out;
+}
+
+/* ---------------- Formaciones ---------------- */
+
+export interface Slot {
+  row: number;
+  col: number;
+  role: string;
+  pid: number | null;
+}
+export const FORMATIONS: Record<string, [number, number][]> = {
+  '4-4-2': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [3, 0], [3, 1], [3, 3], [3, 4], [5, 1], [5, 3]],
+  '4-3-3': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [2, 2], [3, 1], [3, 3], [4, 0], [4, 4], [5, 2]],
+  '4-2-3-1': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [2, 1], [2, 3], [4, 0], [4, 2], [4, 4], [5, 2]],
+  '4-1-4-1': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [2, 2], [3, 0], [3, 1], [3, 3], [3, 4], [5, 2]],
+  '4-4-2 rombo': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [2, 2], [3, 1], [3, 3], [4, 2], [5, 1], [5, 3]],
+  '4-3-1-2': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [3, 1], [3, 2], [3, 3], [4, 2], [5, 1], [5, 3]],
+  '3-5-2': [[0, 2], [1, 1], [1, 2], [1, 3], [2, 0], [2, 4], [2, 2], [3, 1], [3, 3], [5, 1], [5, 3]],
+  '3-4-3': [[0, 2], [1, 1], [1, 2], [1, 3], [3, 0], [3, 1], [3, 3], [3, 4], [4, 0], [4, 4], [5, 2]],
+  '3-4-2-1': [[0, 2], [1, 1], [1, 2], [1, 3], [3, 0], [3, 1], [3, 3], [3, 4], [4, 1], [4, 3], [5, 2]],
+  '5-3-2': [[0, 2], [2, 0], [1, 1], [1, 2], [1, 3], [2, 4], [3, 1], [3, 2], [3, 3], [5, 1], [5, 3]],
+  '5-4-1': [[0, 2], [2, 0], [1, 1], [1, 2], [1, 3], [2, 4], [3, 0], [3, 1], [3, 3], [3, 4], [5, 2]],
+};
+export const FORMATION_NAMES = Object.keys(FORMATIONS);
+
+export function slotPos(s: { row: number; col: number }): Pos {
+  return zonePos(s.row, s.col) ?? 'CM';
+}
+
+/* ---------------- Instrucciones ---------------- */
+
+export interface Instructions {
+  /** 1 muy defensiva … 5 muy ofensiva */
+  mentality: number;
+  /** 0 corto … 100 directo */
+  passing: number;
+  tempo: number;
+  width: number;
+  /** 'mix' | 'left' | 'center' | 'right' */
+  focus: 'mix' | 'left' | 'center' | 'right';
+  crosses: number;
+  longShots: number;
+  counter: boolean;
+  dribble: number;
+  /** Defensa */
+  line: number;
+  press: number;
+  compact: number;
+  tackling: 'suave' | 'normal' | 'duro';
+  offside: boolean;
+  timeWasting: boolean;
+}
+export const DEFAULT_INSTR: Instructions = {
+  mentality: 3, passing: 50, tempo: 50, width: 50, focus: 'mix', crosses: 50, longShots: 50, counter: false, dribble: 50,
+  line: 50, press: 50, compact: 50, tackling: 'normal', offside: false, timeWasting: false,
+};
+
+export interface Tactic {
+  formation: string;
+  slots: Slot[];
+  bench: number[];
+  instr: Instructions;
+  takers: { pk: number | null; fk: number | null; ck: number | null };
+  captain: number | null;
+}
+
+export interface SquadPlayer {
+  id: number;
+  short: string;
+  positions: Pos[];
+  attrs: Attrs;
+  foot: Foot;
+  weak_foot: number;
+  ovr: number;
+  condition: number;
+  available: boolean;
+  nationality: string;
+  height?: number;
+  styles?: string[];
+}
+
+/** Amenaza aérea de un jugador (0 = normal; >10 = rematador de cabeza de verdad). */
+export function aerialThreat(p: { height?: number; attrs: Attrs; styles?: string[] }): number {
+  const h = p.height ?? 181;
+  const st = (p.styles ?? []).some((x) => /header|aerial/i.test(x)) ? 4 : 0;
+  return (h - 183) * 1.4 + (p.attrs.heading - 70) * 0.8 + (p.attrs.jumping - 70) * 0.3 + (p.attrs.strength - 70) * 0.2 + st;
+}
+
+export function emptySlots(formation: string): Slot[] {
+  const f = FORMATIONS[formation] ?? FORMATIONS['4-4-2']!;
+  return f.map(([row, col]) => ({ row, col, role: defaultRole(zonePos(row, col) ?? 'CM'), pid: null }));
+}
+
+/**
+ * Elige el mejor once para unos huecos (voraz por mejor encaje, con el cansancio en cuenta).
+ * Respeta a los jugadores ya fijados si `keep` es true.
+ */
+export function pickLineup(slots: Slot[], squad: SquadPlayer[], keep = false, maxExt = 99, extOf?: (p: SquadPlayer) => boolean): Slot[] {
+  const out = slots.map((s) => ({ ...s, pid: keep ? s.pid : null }));
+  const avail = squad.filter((p) => p.available);
+  const used = new Set(out.map((s) => s.pid).filter((x): x is number => x !== null));
+  const pairs: { si: number; p: SquadPlayer; v: number }[] = [];
+  for (let si = 0; si < out.length; si++) {
+    if (out[si]!.pid !== null) continue;
+    const pos = slotPos(out[si]!);
+    for (const p of avail) {
+      if (used.has(p.id)) continue;
+      const v = roleRating(p.attrs, p.positions, pos, out[si]!.role, p.foot, p.weak_foot) * (0.82 + 0.18 * Math.min(1, p.condition / 100));
+      pairs.push({ si, p, v: pos === 'GK' ? v + 50 : v });
+    }
+  }
+  pairs.sort((a, b) => b.v - a.v);
+  let ext = extOf ? out.filter((s) => s.pid !== null && extOf(squad.find((p) => p.id === s.pid)!)).length : 0;
+  for (const { si, p } of pairs) {
+    if (out[si]!.pid !== null || used.has(p.id)) continue;
+    if (extOf && extOf(p) && ext >= maxExt) continue;
+    out[si]!.pid = p.id;
+    used.add(p.id);
+    if (extOf && extOf(p)) ext++;
+  }
+  return out;
+}
+
+/** Banquillo: los 9 mejores que quedan, con un portero. */
+export function pickBench(slots: Slot[], squad: SquadPlayer[], n = 9): number[] {
+  const used = new Set(slots.map((s) => s.pid));
+  const rest = squad.filter((p) => p.available && !used.has(p.id)).sort((a, b) => b.ovr * (0.8 + 0.2 * b.condition / 100) - a.ovr * (0.8 + 0.2 * a.condition / 100));
+  const gk = rest.find((p) => p.positions[0] === 'GK');
+  const out: number[] = gk ? [gk.id] : [];
+  for (const p of rest) {
+    if (out.length >= n) break;
+    if (p.positions[0] === 'GK') continue;
+    out.push(p.id);
+  }
+  return out;
+}
+
+/** Táctica de la IA: la formación y el estilo salen de su plantilla (y del estilo de la casa). */
+export function aiTactic(squad: SquadPlayer[], hint?: Partial<{ formation: string; press: number; line: number; passing: number; tempo: number; width: number }>, rngPick = 0.5, maxExt = 99, extOf?: (p: SquadPlayer) => boolean): Tactic {
+  const top = [...squad].filter((p) => p.available).sort((a, b) => b.ovr - a.ovr).slice(0, 18);
+  const has = (ps: Pos[], min = 70) => top.filter((p) => ps.includes(p.positions[0]!) && p.ovr >= min - 8).length;
+  const wingers = has(['LW', 'RW', 'LM', 'RM']);
+  const strikers = has(['ST', 'CF']);
+  const cams = has(['CAM']);
+  const avg = (f: (p: SquadPlayer) => number) => top.reduce((s, p) => s + f(p), 0) / Math.max(1, top.length);
+  const pace = avg((p) => p.attrs.sprint_speed);
+  const pass = avg((p) => p.attrs.short_passing);
+  const stam = avg((p) => p.attrs.stamina + p.attrs.aggression) / 2;
+  const defs = top.filter((p) => p.positions[0] === 'CB');
+  const defPace = defs.length ? defs.reduce((s, p) => s + p.attrs.sprint_speed, 0) / defs.length : 60;
+  // delantero que manda por arriba (altura sobre todo): el equipo le buscará con centros
+  const aer = top.filter((p) => ['ST', 'CF'].includes(p.positions[0]!)).reduce((m, p) => Math.max(m, aerialThreat(p)), -99);
+  const strikerH = aer > 14 ? 85 : aer > 6 ? 79 : 70;
+  let formation = hint?.formation;
+  if (!formation) {
+    if (strikers >= 3 && wingers < 3) formation = rngPick < 0.5 ? '4-4-2' : '3-5-2';
+    else if (cams >= 1 && wingers >= 3) formation = '4-2-3-1';
+    else if (wingers >= 3) formation = '4-3-3';
+    else formation = '4-4-2';
+  }
+  const lvl = avg((p) => p.ovr);
+  const instr: Instructions = {
+    ...DEFAULT_INSTR,
+    passing: hint?.passing ?? Math.round(Math.max(20, Math.min(80, 50 + (68 - pass) * 1.6 + (strikerH > 78 ? 10 : 0)))),
+    tempo: hint?.tempo ?? Math.round(Math.max(30, Math.min(80, 45 + (pace - 68) * 1.2))),
+    press: hint?.press ?? Math.round(Math.max(25, Math.min(85, 45 + (stam - 65) * 1.5 + (lvl - 70) * 0.8))),
+    line: hint?.line ?? Math.round(Math.max(25, Math.min(85, 45 + (defPace - 65) * 1.3 + (lvl - 72) * 0.8))),
+    width: hint?.width ?? (wingers >= 3 ? 65 : 45),
+    crosses: aer > 14 ? 78 : aer > 6 ? 66 : wingers >= 3 ? 55 : 40,
+    counter: pace > 74 && lvl < 76,
+  };
+  const slots = emptySlots(formation);
+  // roles según los jugadores: extremos a pierna cambiada si lo son, ariete si hay uno alto
+  const filled = pickLineup(slots, squad, false, maxExt, extOf);
+  for (const s of filled) {
+    const p = squad.find((x) => x.id === s.pid);
+    if (!p) continue;
+    const pos = slotPos(s);
+    const roles = rolesFor(pos);
+    let best = s.role, bv = -1;
+    for (const r of roles) {
+      const v = roleRating(p.attrs, p.positions, pos, r.key, p.foot, p.weak_foot) + (r.key === 'tm' ? Math.max(0, aerialThreat(p)) * 0.3 : 0);
+      if (v > bv + 0.8) {
+        bv = v;
+        best = r.key;
+      }
+    }
+    s.role = best;
+  }
+  const bench = pickBench(filled, squad);
+  const fieldIds = filled.map((s) => s.pid).filter((x): x is number => x !== null);
+  const byAttr = (k: keyof Attrs) => fieldIds.map((id) => squad.find((p) => p.id === id)!).filter((p) => p.positions[0] !== 'GK').sort((a, b) => b.attrs[k] - a.attrs[k])[0]?.id ?? null;
+  return { formation, slots: filled, bench, instr, takers: { pk: byAttr('penalties'), fk: byAttr('fk_accuracy'), ck: byAttr('crossing') }, captain: fieldIds.map((id) => squad.find((p) => p.id === id)!).sort((a, b) => b.ovr - a.ovr)[0]?.id ?? null };
+}
+
+/** Descripción corta del estilo (para la previa y el informe del rival). */
+export function styleText(i: Instructions, formation: string): string {
+  const parts: string[] = [formation];
+  parts.push(i.passing < 35 ? 'toque corto' : i.passing > 65 ? 'juego directo' : 'pase mixto');
+  parts.push(i.press > 65 ? 'presión alta' : i.press < 35 ? 'bloque bajo' : 'presión media');
+  parts.push(i.line > 65 ? 'línea adelantada' : i.line < 35 ? 'línea hundida' : 'línea media');
+  if (i.counter) parts.push('contragolpe');
+  if (i.crosses > 65) parts.push('muchos centros');
+  return parts.join(' · ');
+}
