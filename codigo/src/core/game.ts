@@ -1,0 +1,205 @@
+/** Operaciones de alto nivel que usa la interfaz (a través del hilo de datos). */
+import type { MatchResult, MTeamIn } from './engine';
+import { addNews } from './news';
+import { makeName } from './names';
+import { Rng } from './rng';
+import { type Db, bumpRevision, getSetting, setSetting, transaction } from './schema';
+import {
+  type FixtureRow, type MatchJob, afterMatchDay, dailyUpdate, drive, endSeason, getClub, getUniverse, isKnockout, isNeutral, nextEventDay, playDayG, readyTactic, resultNews, saveResult,
+  kitsOf, seasonFinished, suggestTactic, teamsFor, userFixtureOn, clubPlayers, toSquad,
+} from './season';
+import type { Tactic } from './tactics';
+import { fillShirts, createUniverse, dayLabel, SEASON_END_DAY } from './world';
+import { getWorld } from './worldcfg';
+import { euroFinalPlace, isEuro, legInfo } from './europe';
+import { coachOf, coachOverall, ensureCoaches } from './coach';
+
+type Gen<T> = Generator<MatchJob[], T, MatchResult[]>;
+
+export function newGame(db: Db, seed: number, name?: string) {
+  createUniverse(db, seed, name);
+  setSetting(db, 'delegate', 'none');
+}
+
+export function chooseClub(db: Db, clubId: number) {
+  const u = getUniverse(db)!;
+  transaction(db, () => {
+    db.exec('UPDATE universe SET user_club_id = ?', [clubId]);
+    const rng = new Rng(u.seed ^ clubId);
+    ensureCoaches(db, u.seed, u.season);
+    const co = coachOf(db, clubId);
+    const assistant = co ? { name: co.name, quality: Math.max(1, Math.round(coachOverall(co) / 20)) } : { name: makeName(rng, 'ES', new Set()), quality: rng.int(3, 5) };
+    db.exec('UPDATE club SET assistant = ?, tactic = ? WHERE id = ?', [JSON.stringify(assistant), JSON.stringify(suggestTactic(db, clubId)), clubId]);
+    const c = getClub(db, clubId);
+    addNews(db, 'bienvenida', `Bienvenido al ${c.name}`, `Soy ${assistant.name}, tu entrenador. He preparado un once y una táctica según la plantilla; puedes cambiarlo todo en Táctica. Antes de cada partido te dejaré un informe del rival. Si quieres otro entrenador, en Club › Entrenador tienes el mercado de técnicos.`);
+    bumpRevision(db);
+  });
+}
+
+export type AdvanceMode = 'day' | 'match' | 'week';
+export interface AdvanceResult {
+  stop: 'match' | 'day' | 'season' | 'week';
+  fixtureId?: number;
+  played: number;
+  date: string;
+  results: string[];
+}
+
+/** Avanza el calendario. Se para antes de un partido tuyo (para jugarlo o simularlo) o al final de temporada. */
+export function* advanceG(db: Db, mode: AdvanceMode, onProgress?: (msg: string) => void): Gen<AdvanceResult> {
+  let played = 0;
+  const results: string[] = [];
+  const start = getUniverse(db)!;
+  const done = (stop: AdvanceResult['stop'], day: number, extra?: Partial<AdvanceResult>): AdvanceResult => ({ stop, played, date: dayLabel(start.season, day, true), results, ...extra });
+  for (let guard = 0; guard < 400; guard++) {
+    const u = getUniverse(db)!;
+    if (seasonFinished(db, u)) return done('season', u.day);
+    const next = nextEventDay(db, u);
+    if (next === null) {
+      // tras el play-off: días hasta el cierre
+      db.exec('UPDATE universe SET day = ?', [Math.max(u.day, SEASON_END_DAY)]);
+      afterMatchDay(db, u.day);
+      if (seasonFinished(db, getUniverse(db)!)) return done('season', u.day);
+      continue;
+    }
+    if (mode === 'week' && next - start.day > 7) {
+      // una semana justa, aunque no haya partidos
+      const to = Math.max(u.day, start.day + 7);
+      if (to > u.day) passDays(db, u.day, to);
+      return done('week', to);
+    }
+    const mine = userFixtureOn(db, u, next);
+    if (next > u.day) passDays(db, u.day, next);
+    if (mine) return done('match', next, { fixtureId: mine.id });
+    onProgress?.(`Jugando ${dayLabel(u.season, next, true)}…`);
+    const rep = yield* playDayG(db, next, true);
+    transaction(db, () => afterMatchDay(db, next));
+    played += rep.played;
+    if (mode === 'day') return done('day', next);
+  }
+  return done('day', getUniverse(db)!.day);
+}
+function passDays(db: Db, from: number, to: number) {
+  transaction(db, () => {
+    dailyUpdate(db, from, to);
+    const me = getUniverse(db)!.user_club_id;
+    if (me) fillShirts(db, me);
+    db.exec('UPDATE universe SET day = ?', [to]);
+  });
+}
+export const advance = (db: Db, mode: AdvanceMode, onProgress?: (msg: string) => void) => drive(advanceG(db, mode, onProgress));
+
+/** Simula tu partido de hoy (el banquillo hace los cambios) y el resto de la jornada. */
+export function* simulateMineG(db: Db): Gen<{ fixtureId: number | null }> {
+  const u = getUniverse(db)!;
+  const f = userFixtureOn(db, u, u.day);
+  const rep = yield* playDayG(db, u.day, false);
+  transaction(db, () => afterMatchDay(db, u.day));
+  bumpRevision(db);
+  return { fixtureId: rep.userResult?.fixtureId ?? f?.id ?? null };
+}
+export const simulateMine = (db: Db) => drive(simulateMineG(db));
+
+export interface LivePrep {
+  fixture: FixtureRow;
+  home: MTeamIn;
+  away: MTeamIn;
+  knockout: boolean;
+  neutral: boolean;
+  userSide: 0 | 1;
+  changes: string[];
+  label: string;
+  stadium: string;
+  delegate: string;
+  assistant: { name: string; quality: number } | null;
+  calibration: 'ficticio' | 'real';
+  /** Los tuyos que se han quedado fuera de la convocatoria. */
+  notCalled: ReturnType<typeof tacticScreen>['players'];
+  capacity: number;
+  night: boolean;
+  coaches: [string | null, string | null];
+  /** Goles de la ida, si es la vuelta de una eliminatoria. */
+  agg: [number, number] | null;
+}
+export function prepareLive(db: Db, fixtureId: number): LivePrep {
+  const u = getUniverse(db)!;
+  const f = db.rows<FixtureRow>('SELECT * FROM fixture WHERE id = ?', [fixtureId])[0]!;
+  const t = teamsFor(db, f);
+  const delegate = getSetting(db, 'delegate') ?? 'none';
+  const userSide: 0 | 1 = f.home_id === u.user_club_id ? 0 : 1;
+  // en directo decides tú, salvo que delegues los cambios
+  if (userSide === 0) t.home.ai = delegate !== 'none';
+  else t.away.ai = delegate !== 'none';
+  const hc = getClub(db, f.home_id);
+  const c = getClub(db, u.user_club_id!);
+  // las finales, en campo neutral
+  const neutral = isNeutral(f);
+  return {
+    fixture: f, home: t.home, away: t.away, knockout: isKnockout(f), neutral, userSide, changes: t.changes,
+    label: f.label ?? `Jornada ${f.round}`, stadium: !neutral ? hc.stadium : isEuro(f.comp_id) ? euroFinalPlace(f.comp_id) : getWorld(db).cupFinal, delegate, agg: legInfo(db, f)?.agg ?? null,
+    assistant: c.assistant ? JSON.parse(c.assistant) : null,
+    calibration: getWorld(db).mode,
+    notCalled: matchRest(db, new Set((userSide === 0 ? t.home : t.away).squad.map((p) => p.id))),
+    capacity: hc.capacity, night: isEuro(f.comp_id) || (f.seed >>> 3) % 5 < 3,
+    coaches: [coachOf(db, f.home_id)?.name ?? null, coachOf(db, f.away_id)?.name ?? null],
+  };
+}
+
+function matchRest(db: Db, called: Set<number>) {
+  return tacticScreen(db).players.filter((p) => !called.has(p.id)).sort((a, b) => b.ovr - a.ovr);
+}
+
+/** Guarda el partido jugado en directo y juega el resto de la jornada. */
+export function* saveLiveG(db: Db, fixtureId: number, r: MatchResult): Gen<void> {
+  const f = db.rows<FixtureRow>('SELECT * FROM fixture WHERE id = ?', [fixtureId])[0];
+  if (!f || f.played) return;
+  transaction(db, () => {
+    saveResult(db, f, r, true);
+    resultNews(db, f, r, getClub(db, f.home_id).name, getClub(db, f.away_id).name);
+  });
+  yield* playDayG(db, f.day, true);
+  transaction(db, () => afterMatchDay(db, f.day));
+  bumpRevision(db);
+}
+export const saveLive = (db: Db, fixtureId: number, r: MatchResult) => drive(saveLiveG(db, fixtureId, r));
+
+export function saveTactic(db: Db, t: Tactic) {
+  const u = getUniverse(db)!;
+  db.exec('UPDATE club SET tactic = ? WHERE id = ?', [JSON.stringify(t), u.user_club_id]);
+}
+
+export function tacticScreen(db: Db) {
+  const u = getUniverse(db)!;
+  const r = readyTactic(db, u.user_club_id!, undefined, true);
+  const rows = clubPlayers(db, u.user_club_id!);
+  return {
+    tactic: r.tactic,
+    kit: kitsOf(getClub(db, u.user_club_id!)).home,
+    changes: r.changes,
+    extLimit: getWorld(db).extLimit ?? null,
+    players: rows.map((p) => ({ ...toSquad(p), name: p.name, shirt: p.shirt, morale: p.morale, form: p.form, injury: p.injury_days, ban: p.ban, age: u.season - p.birth_year, height: p.height })),
+  };
+}
+
+export function nextSeason(db: Db): string[] {
+  const notes = endSeason(db);
+  const u = getUniverse(db)!;
+  if (u.user_club_id) {
+    // tu táctica sigue igual: solo se quitan los que ya no están (los huecos se cubren solos al ponerte a jugar)
+    const old = getClub(db, u.user_club_id).tactic;
+    if (old) {
+      const t = JSON.parse(old) as Tactic;
+      const here = new Set(clubPlayers(db, u.user_club_id).map((p) => p.id));
+      for (const s of t.slots) if (s.pid !== null && !here.has(s.pid)) s.pid = null;
+      t.bench = t.bench.filter((id) => here.has(id));
+      for (const k of ['pk', 'fk', 'ck'] as const) if (t.takers[k] !== null && !here.has(t.takers[k]!)) t.takers[k] = null;
+      saveTactic(db, t);
+    } else saveTactic(db, suggestTactic(db, u.user_club_id));
+  }
+  return notes;
+}
+
+export function setDelegate(db: Db, v: string) {
+  setSetting(db, 'delegate', v);
+}
+export { suggestTactic };
