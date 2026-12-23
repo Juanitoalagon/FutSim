@@ -64,7 +64,7 @@ export function toSquad(r: PlayerRow): SquadPlayer {
   return { id: r.id, short: r.short, positions: posList(r.positions), attrs: attrsOf(r), foot: r.foot as Foot, weak_foot: r.weak_foot, ovr: r.ovr, condition: r.condition, available: r.injury_days <= 0 && r.ban <= 0, nationality: r.nationality, height: r.height, styles: stylesOf(r) };
 }
 export function toMatchPlayer(r: PlayerRow): MPlayerIn {
-  return { id: r.id, name: r.name, short: r.short, shirt: r.shirt ?? 0, positions: posList(r.positions), attrs: attrsOf(r), foot: r.foot as Foot, weak_foot: r.weak_foot, height: r.height, condition: r.condition, ovr: r.ovr, face: r.face, styles: stylesOf(r) };
+  return { id: r.id, name: r.name, short: r.short, shirt: r.shirt ?? 0, positions: posList(r.positions), attrs: attrsOf(r), foot: r.foot as Foot, weak_foot: r.weak_foot, height: r.height, condition: r.condition, ovr: r.ovr, face: r.face, styles: stylesOf(r), nat: r.nationality };
 }
 export function clubPlayers(db: Db, clubId: number): PlayerRow[] {
   return db.rows<PlayerRow>('SELECT * FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [clubId]);
@@ -154,11 +154,23 @@ function kitDistance(a: string, b: string): number {
   const x = p(a), y = p(b);
   return Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!);
 }
+function avgHex(a: string, b: string): string {
+  return '#' + [1, 3, 5].map((i) => Math.round((parseInt(a.slice(i, i + 2), 16) + parseInt(b.slice(i, i + 2), 16)) / 2).toString(16).padStart(2, '0')).join('');
+}
 export function chooseKits(home: ClubRow, away: ClubRow): [Kit, Kit] {
   const h = kitsOf(home).home;
   const ak = kitsOf(away);
-  const clash = kitDistance(h.shirt, ak.home.shirt) < 110 || kitDistance(h.shirt2, ak.home.shirt2) < 60;
-  return [h, clash ? ak.away : ak.home];
+  // lo parecidas que se ven de lejos dos camisetas (el color principal manda; las rayas mezclan los dos)
+  const mix = (k: Kit): string => (k.pattern === 'solid' || k.pattern === 'sash' ? k.shirt : avgHex(k.shirt, k.shirt2));
+  const d = (k: Kit) => Math.min(kitDistance(mix(h), mix(k)), kitDistance(h.shirt, k.shirt) + 40);
+  if (d(ak.home) >= 130) return [h, ak.home];
+  if (d(ak.away) >= 130) return [h, ak.away];
+  const third: Kit[] = [
+    { ...ak.home, shirt: '#f4f4f4', shirt2: ak.home.shirt, shorts: '#f4f4f4', socks: '#f4f4f4', pattern: 'solid' },
+    { ...ak.home, shirt: '#1b1e27', shirt2: ak.home.shirt === '#1b1e27' ? '#f4f4f4' : ak.home.shirt, shorts: '#1b1e27', socks: '#1b1e27', pattern: 'solid' },
+    { ...ak.home, shirt: '#f0d83a', shirt2: '#1b1e27', shorts: '#1b1e27', socks: '#f0d83a', pattern: 'solid' },
+  ];
+  return [h, [ak.home, ak.away, ...third].sort((a, b) => d(b) - d(a))[0]!];
 }
 
 export interface FixtureRow {

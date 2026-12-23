@@ -110,3 +110,18 @@ export const COMPS = [
   { id: 3, code: 'CDR', name: 'Copa del Rey', short: 'Copa', kind: 'cup', tier: 0 },
 ] as const;
 export const COMP_NAME: Record<number, string> = { 1: 'LaLiga', 2: 'Segunda', 3: 'Copa del Rey' };
+
+const GK_KITS: [string, string][] = [['#c8ec3a', '#1c2a10'], ['#ff8a1f', '#2a1606'], ['#22c7d6', '#07282c'], ['#a45be0', '#1f0d2e'], ['#ffd21f', '#2b2405'], ['#8f979f', '#1c2024']];
+/** Equipación del portero: la que menos se parezca a los colores que hay en el campo. */
+export function gkKitFor(avoid: string[]): Kit {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const d = (a: string, b: string) => { const x = rgb(a), y = rgb(b); return Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!); };
+  const far = (c: string) => Math.min(...avoid.map((a) => d(a, c)));
+  const [s, k] = [...GK_KITS].sort((a, b) => far(b[0]) - far(a[0]))[0]!;
+  return { shirt: s, shirt2: k, shorts: k, socks: s, pattern: 'solid' };
+}
+export function gkKitsOf(home: Kit, away: Kit): [Kit, Kit] {
+  const all = [home.shirt, away.shirt, home.shirt2, away.shirt2];
+  const h = gkKitFor(all);
+  return [h, gkKitFor([...all, h.shirt])];
+}

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { wrapDb } from '../src/db/adapter';
 import { migrate } from '../src/core/schema';
-import { simulateMatch, setCompress, setXgScale, setDefPressure, setCalibration, setDayForm } from '../src/core/engine';
+import { simulateMatch, setCompress, setXgScale, setDefPressure, setCalibration, setDayForm, setMark } from '../src/core/engine';
 setCalibration('real');
 import { createRealUniverse, parseSquadsFile } from '../src/core/realworld';
 import { teamsFor, type FixtureRow } from '../src/core/season';
@@ -19,6 +19,7 @@ if (process.argv[4]) setCompress(Number(process.argv[4]));
 if (process.argv[5]) setXgScale(Number(process.argv[5]));
 if (process.argv[6]) setDefPressure(Number(process.argv[6]));
 if (process.argv[8]) setDayForm(Number(process.argv[8]));
+if (process.argv[9]) setMark(Number(process.argv[9]), Number(process.argv[10]));
 const fx = db.rows<FixtureRow>('SELECT * FROM fixture WHERE comp_id = 1 ORDER BY id LIMIT ?', [N]);
 const lv = new Map(db.rows<{ id: number; level: number; short: string }>('SELECT id, level, short FROM club').map((c) => [c.id, c]));
 let goals = 0, hw = 0, dr = 0, aw = 0, shots = 0, xg = 0, head = 0, fav = 0, favN = 0;
@@ -40,7 +41,7 @@ for (const f of fx) {
   pts.set(f.away_id, (pts.get(f.away_id) ?? 0) + (r.ag > r.hg ? 3 : r.hg === r.ag ? 1 : 0));
   for (const s of r.stats) { shots += s.shots; xg += s.xg; }
   for (const p of r.players) posOf.set(p.id, p.st.pos);
-  for (const e of r.events) if (e.kind === 'goal' && (e.xg ?? 0) >= 0.7) { pens++; penPos[posOf.get(e.pid!) ?? '?'] = (penPos[posOf.get(e.pid!) ?? '?'] ?? 0) + 1; }
+  for (const e of r.events) if (e.kind === 'goal' && e.xg === 0.76) { pens++; penPos[posOf.get(e.pid!) ?? '?'] = (penPos[posOf.get(e.pid!) ?? '?'] ?? 0) + 1; }
   for (const e of r.events) if (e.kind === 'goal') { if (e.head) head++; scorer.set(e.pid!, (scorer.get(e.pid!) ?? 0) + 1); }
   for (const p of r.players) { if (p.st.goals) byPos[p.st.pos || '?'] = (byPos[p.st.pos || '?'] ?? 0) + p.st.goals; shPos[p.st.pos || '?'] = (shPos[p.st.pos || '?'] ?? 0) + p.st.shots; xgPos[p.st.pos || '?'] = (xgPos[p.st.pos || '?'] ?? 0) + p.st.xg; }
   const a = lv.get(f.home_id)!.level, b = lv.get(f.away_id)!.level;

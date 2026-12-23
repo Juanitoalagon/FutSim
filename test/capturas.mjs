@@ -1,0 +1,31 @@
+// Capturas para la ficha de instalación (partida ficticia: sin jugadores reales).
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark' });
+const page = await ctx.newPage();
+const errs = []; page.on('pageerror', (e) => errs.push(e.message));
+await page.goto('http://localhost:4173/');
+await page.getByText('Nueva partida ficticia').click();
+await page.locator('.clubbtn').filter({ hasText: 'Betis' }).first().click();
+await page.getByText(/Dirigir al/).click();
+await page.locator('nav.bottom button').filter({ hasText: 'Táctica' }).click();
+await page.locator('.lchip').nth(8).tap();
+await page.waitForTimeout(400);
+await page.screenshot({ path: 'public/captura-pizarra.jpg', type: 'jpeg', quality: 80 });
+await page.locator('nav.bottom button').filter({ hasText: 'Inicio' }).click();
+await page.screenshot({ path: 'shots/80-inicio-oscuro.jpg', type: 'jpeg' });
+await page.getByText('Continuar hasta el partido').click();
+await page.getByText('Jugar en directo').click({ timeout: 90000 });
+await page.locator('.xcard').first().waitFor({ timeout: 60000 });
+await page.waitForTimeout(1600);
+await page.screenshot({ path: 'public/captura-partido.jpg', type: 'jpeg', quality: 80 });
+// apaisado
+await page.setViewportSize({ width: 915, height: 412 });
+await page.waitForTimeout(1500);
+await page.screenshot({ path: 'shots/81-once-apaisado.jpg', type: 'jpeg' });
+await page.waitForTimeout(26000);
+await page.screenshot({ path: 'shots/82-directo-apaisado.jpg', type: 'jpeg' });
+await page.locator('.chg').tap(); await page.waitForTimeout(1500);
+await page.screenshot({ path: 'shots/83-cambios-apaisado.jpg', type: 'jpeg' });
+console.log(errs.join('\n') || 'sin errores');
+await browser.close();

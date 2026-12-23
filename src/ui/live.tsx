@@ -1,529 +1,434 @@
 /**
- * Partido en directo: campo en 3D, velocidades, modo resumen que frena en las jugadas clave,
- * repetición de los goles, cambios, táctica en directo y el entrenador.
+ * Partido en directo: presentación de los onces, el partido en 3D (solo las jugadas que importan o
+ * entero), repeticiones, cambios con arrastrar, táctica y tu entrenador.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../db/client';
-import { DT, Match, type MatchEvent, type RP , setCalibration } from '../core/engine';
+import type { Match, MatchEvent } from '../core/engine';
 import type { LivePrep } from '../core/game';
-import { FORMATION_NAMES, emptySlots, pickLineup, slotPos, type SquadPlayer, type Instructions, roleRating } from '../core/tactics';
-import { type CamMode, Renderer, type RPlayer } from './render3d';
-import { Bar, Loading, Rating, Shirt, Tabs, f1, notifyChange, posEs, usePersist } from './kit';
-
-type Speed = 1 | 2 | 4 | 8 | 16 | 'R';
-const SPEED_LABEL: [Speed, string][] = [[1, 'x1'], [2, 'x2'], [4, 'x4'], [8, 'x8'], [16, 'x16'], ['R', 'Resumen']];
+import { gkKitsOf } from '../core/clubs';
+import { FORMATION_NAMES, ROLE, type Instructions, type SquadPlayer, defaultRole, emptySlots, pickLineup, slotPos } from '../core/tactics';
+import type { Cam, MatchView as View } from './match3d/view';
+import { LiveGame, type LiveOpts, type Speed, clearLive, savedLive, savedPrep } from './livegame';
+import { sound } from './sound';
+import { type BP, type CardTeam, LineupBoard, type Pick, TeamSheet } from './pitch';
+import { guessFormation, Slider } from './tactics';
+import { Icon, Loading, Rating, Shirt, Tabs, Toast, f1, notifyChange, posEs, usePersist } from './kit';
 
 export function LiveScreen({ fixtureId, onDone }: { fixtureId: number; onDone: (saved: boolean) => void }) {
-  const [prep, setPrep] = useState<LivePrep | null>(null);
+  const [game, setGame] = useState<LiveGame | null>(null);
+  const [resumed, setResumed] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [prog, setProg] = useState<number | null>(null);
+  const [opts] = usePersist<LiveOpts>('live2', { speed: 1, mode: 'resumen', minutes: 5, replays: true });
   useEffect(() => {
-    call<LivePrep>('prepareLive', { fixtureId }).then(setPrep).catch((e: Error) => setErr(e.message));
+    let alive = true;
+    (async () => {
+      const prep = await call<LivePrep>('prepareLive', { fixtureId });
+      if (!alive) return;
+      const s = savedLive(), sp = savedPrep();
+      if (s && sp && s.fixture === fixtureId && s.seed === prep.fixture.seed && sp.home.clubId === prep.home.clubId) {
+        // partido a medias: se sigue donde estaba, con el once con el que empezaste
+        const g = new LiveGame(sp, opts);
+        setProg(0);
+        await g.restore(s, (p) => alive && setProg(p));
+        if (!alive) return;
+        setResumed(true);
+        setGame(g);
+      } else {
+        clearLive();
+        setGame(new LiveGame(prep, opts));
+      }
+    })().catch((e: Error) => alive && setErr(e.message));
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fixtureId]);
-  if (!prep) return <Loading error={err} />;
-  return <LiveMatch prep={prep} onDone={onDone} />;
+  if (!game) return prog !== null ? <div className="resume"><p>Recuperando el partido…</p><progress max={1} value={prog} /></div> : <Loading error={err} />;
+  return <LiveMatch game={game} resumed={resumed} onDone={onDone} />;
 }
 
-function LiveMatch({ prep, onDone }: { prep: LivePrep; onDone: (saved: boolean) => void }) {
-  const me = prep.userSide;
-  const match = useMemo(() => {
-    setCalibration(prep.calibration ?? 'ficticio');
-    const m = new Match(prep.home, prep.away, prep.fixture.seed, { knockout: prep.knockout, replay: true });
-    m.neutral = prep.neutral;
-    return m;
-  }, [prep]);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const wrap = useRef<HTMLDivElement>(null);
-  const rend = useRef<Renderer | null>(null);
-  const [speed, setSpeed] = usePersist<Speed>('liveSpeed', 'R');
-  const [brake, setBrake] = usePersist<boolean>('liveBrake', true);
-  const [cam, setCam] = usePersist<CamMode>('liveCam', 'tv');
-  const [labels, setLabels] = usePersist<boolean>('liveLabels', true);
-  const [paused, setPaused] = useState(true);
-  const [tab, setTab] = useState<'feed' | 'subs' | 'tac' | 'stats' | 'rat'>('feed');
-  const [tick, setTick] = useState(0);
-  const [banner, setBanner] = useState<MatchEvent | null>(null);
-  const [halfShown, setHalfShown] = useState(false);
-  const [replay, setReplay] = useState<{ frames: Float32Array[]; i: number; label: string } | null>(null);
-  const [goalReplays, setGoalReplays] = useState<{ frames: Float32Array[]; label: string }[]>([]);
-  const [subOut, setSubOut] = useState<number | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [delegated, setDelegated] = useState(prep.delegate !== 'none');
-  const [advice, setAdvice] = useState<ReturnType<Match['advice']>>([]);
-  const [effSpeed, setEffSpeed] = useState(1);
-  const st = useRef({ acc: 0, prev: new Float32Array(0), cur: new Float32Array(0), runPh: new Float32Array(40), evIdx: 0, lastAdvice: 0, pendingGoal: -1, eff: 1 });
-
-  // pausa automática al descanso y al final
-  useEffect(() => {
-    match.teams[me].ai = delegated;
-  }, [delegated, match, me]);
-
-  useEffect(() => {
-    const c = canvas.current!;
-    const r = new Renderer(c, [match.teams[0].kit, match.teams[1].kit]);
-    rend.current = r;
-    r.mode = cam;
-    const ro = new ResizeObserver(() => r.resize());
-    ro.observe(c);
-    return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [match]);
-  useEffect(() => {
-    if (rend.current) {
-      rend.current.mode = cam;
-      rend.current.snapCamera();
-    }
-  }, [cam]);
-
-  const snapshot = () => {
-    const n = match.P.length;
-    const a = new Float32Array(n * 2 + 3);
-    for (const p of match.P) {
-      a[p.i * 2] = p.on ? p.x : -99;
-      a[p.i * 2 + 1] = p.y;
-    }
-    a[n * 2] = match.bx;
-    a[n * 2 + 1] = match.by;
-    a[n * 2 + 2] = match.bz;
-    return a;
+function cardTeam(m: Match, tm: 0 | 1, coach: string | null): CardTeam {
+  const T = m.teams[tm];
+  return {
+    name: T.name, kit: T.kit, gk: gkKitsOf(m.teams[0].kit, m.teams[1].kit)[tm], formation: T.tactic.formation, coach, slots: T.tactic.slots,
+    players: new Map(T.squad.map((p) => [p.id, { short: p.short, shirt: p.shirt, ovr: Math.round(p.ovr), captain: T.tactic.captain === p.id }])),
+    bench: T.tactic.bench.map((id) => T.squad.find((p) => p.id === id)?.short ?? '').filter(Boolean),
   };
+}
 
-  // bucle de animación
+type TabK = 'feed' | 'tac' | 'stats' | 'rat';
+function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean; onDone: (saved: boolean) => void }) {
+  const { prep, me } = game;
+  const m = game.match;
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const clock = useRef<HTMLSpanElement>(null);
+  const tagEl = useRef<HTMLDivElement>(null);
+  const [, setTick] = useState(0);
+  const redraw = useCallback(() => setTick((x) => x + 1), []);
+  const [intro, setIntro] = useState<number>(resumed || game.started ? -1 : 0);
+  const [ready, setReady] = useState(false);
+  const [glErr, setGlErr] = useState<string | null>(null);
+  const [cam, setCam] = usePersist<Cam>('cam2', 'tv');
+  const [names, setNames] = usePersist<boolean>('liveLabels', true);
+  const [snd, setSnd] = usePersist<boolean>('liveSound', false);
+  const [opts, setOpts] = usePersist<LiveOpts>('live2', game.opts);
+  const [quality, setQuality] = usePersist<'auto' | 'alta' | 'baja'>('liveQ', 'auto');
+  const [tab, setTab] = useState<TabK>('feed');
+  const [subs, setSubs] = useState(false);
+  const [gear, setGear] = useState(false);
+  const [exit, setExit] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [advice, setAdvice] = useState<ReturnType<Match['advice']>>([]);
+  const adviceAt = useRef(-1);
+
+  /* escena 3D y bucle */
   useEffect(() => {
-    let raf = 0;
-    let last = performance.now();
-    const S = st.current;
-    S.cur = snapshot();
-    S.prev = S.cur;
-    const loop = (now: number) => {
-      const dtReal = Math.min(0.1, (now - last) / 1000);
-      last = now;
-      const r = rend.current;
-      if (replay) {
-        drawReplay(dtReal);
-        raf = requestAnimationFrame(loop);
+    let raf = 0, last = performance.now(), dead = false;
+    let v: View | null = null;
+    const c = canvas.current!;
+    let ro: ResizeObserver | null = null;
+    import('./match3d/view').then(({ MatchView }) => {
+      if (dead) return;
+      try {
+        v = new MatchView(c, m, { capacity: prep.capacity || 30000, night: prep.night, seed: prep.fixture.seed % 1000, me, quality });
+      } catch (e) {
+        setGlErr(`Este móvil no ha podido abrir el 3D (${(e as Error).message}). Puedes simular el partido desde Inicio.`);
         return;
       }
-      if (!paused && !match.finished) {
-        // velocidad efectiva: el resumen va rápido y frena en lo importante
-        const danger = match.danger;
-        let target: number;
-        if (speed === 'R') target = danger > 0.55 ? 2 : match.ball === 'dead' && !match.dead?.kind.match(/corner|penalty|freekick/) ? 40 : 26;
-        else target = brake && danger > 0.6 ? Math.min(speed, 2) : speed;
-        S.eff += (target - S.eff) * Math.min(1, dtReal * (target < S.eff ? 6 : 1.5));
-        S.acc += dtReal * S.eff;
-        let steps = 0;
-        while (S.acc >= DT && steps < 200 && !match.finished) {
-          S.prev = S.cur;
-          match.step();
-          S.cur = snapshot();
-          S.acc -= DT;
-          steps++;
-          handleEvents();
-          if (match.half === 2 && !halfShown && match.t < 45 * 60 + 2) {
-            setHalfShown(true);
-            setPaused(true);
-            setAdvice(match.advice(me).slice(0, 3));
-            setTab('feed');
-            S.acc = 0;
-            break;
-          }
+      v.cam = intro >= 0 ? 'orbit' : cam;
+      v.labels = names;
+      if (intro >= 0) Object.assign(v.orbit, { a: -0.5, r: 60, h: 13, x: 0, z: 0 });
+      game.attach(v);
+      ro = new ResizeObserver(() => { v?.resize(); game.redraw(); });
+      ro.observe(c);
+      setReady(true);
+      let lastLab = -2;
+      const loop = (now: number) => {
+        raf = requestAnimationFrame(loop);
+        const ms = now - last;
+        last = now;
+        if (document.hidden) return;
+        if (v!.cam === 'orbit') v!.orbit.a += ms * 0.00006;
+        game.frame(Math.min(0.1, ms / 1000));
+        if (game.playing) {
+          v!.measure(ms);
+          if (clock.current) clock.current.textContent = m.minute();
         }
-        if (Math.random() < 0.05) setEffSpeed(S.eff);
-      }
-      if (r) {
-        const alpha = Math.max(0, Math.min(1, S.acc / DT));
-        r.draw(frameState(alpha, dtReal, S.eff));
-      }
+        // nombre del que lleva el balón
+        const el = tagEl.current;
+        if (el) {
+          const o = v!.labels && v!.owner >= 0 && !game.gap && v!.cam !== 'orbit' ? v!.owner : -1;
+          const p = o >= 0 ? v!.screenOf(o) : null;
+          if (o !== lastLab) { lastLab = o; if (o >= 0) el.textContent = m.P[o]!.info.short; }
+          el.style.opacity = p ? '1' : '0';
+          if (p) el.style.transform = `translate(${p[0] * c.clientWidth}px, ${p[1] * c.clientHeight}px) translate(-50%, -100%)`;
+        }
+      };
       raf = requestAnimationFrame(loop);
+    }).catch((e: Error) => setGlErr(e.message));
+    return () => {
+      dead = true;
+      cancelAnimationFrame(raf);
+      ro?.disconnect();
+      game.view = null;
+      v?.dispose();
     };
-    const drawReplay = (dtReal: number) => {
-      const r = rend.current!;
-      const rp = replay!;
-      const pos = rp.i;
-      const i0 = Math.floor(pos), i1 = Math.min(rp.frames.length - 1, i0 + 1);
-      const a = pos - i0;
-      const f0 = rp.frames[i0]!, f1_ = rp.frames[i1]!;
-      const n = match.P.length;
-      const players: RPlayer[] = [];
-      for (const p of match.P) {
-        const x0 = f0[p.i * 2]!, x1 = f1_[p.i * 2]!;
-        if (x0 < -50 || x1 < -50) continue;
-        const x = x0 + (x1 - x0) * a, y = f0[p.i * 2 + 1]! + (f1_[p.i * 2 + 1]! - f0[p.i * 2 + 1]!) * a;
-        const vx = (x1 - x0) / DT, vy = (f1_[p.i * 2 + 1]! - f0[p.i * 2 + 1]!) / DT;
-        st.current.runPh[p.i] = (st.current.runPh[p.i] ?? 0) + Math.hypot(vx, vy) * dtReal * 1.7;
-        players.push(toR(p, x, y, vx, vy, false));
-      }
-      r.draw({ players, bx: f0[n * 2]! + (f1_[n * 2]! - f0[n * 2]!) * a, by: f0[n * 2 + 1]! + (f1_[n * 2 + 1]! - f0[n * 2 + 1]!) * a, bz: f0[n * 2 + 2]! + (f1_[n * 2 + 2]! - f0[n * 2 + 2]!) * a, followDir: match.dir(me), speed: 1, dt: dtReal });
-      rp.i += dtReal / DT * 0.6;
-      if (rp.i >= rp.frames.length - 1) setReplay(null);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paused, speed, brake, replay, halfShown, labels]);
+  }, [game, quality]);
 
-  const toR = (p: RP, x: number, y: number, vx: number, vy: number, live: boolean): RPlayer => ({
-    x, y, vx, vy, team: p.team, gk: p.pos === 'GK', num: p.info.shirt, name: p.info.short, anim: live ? p.anim : null, animT: p.animT,
-    run: st.current.runPh[p.i] ?? 0, label: labels && live && (match.owner === p.i), sel: live && subOut === p.info.id, hair: (p.info.face ?? p.i * 7919) % 8, skin: Math.floor((p.info.face ?? p.i * 104729) / 8) % 6,
-  });
+  useEffect(() => {
+    game.onChange = () => {
+      if (Math.floor(m.t / 300) !== adviceAt.current || game.halfTime) { adviceAt.current = Math.floor(m.t / 300); if (!m.finished) setAdvice(m.advice(me).slice(0, 3)); }
+      redraw();
+    };
+    game.onClock = () => { if (clock.current) clock.current.textContent = m.minute(); };
+    game.onInjury = () => { game.pause(); setSubs(true); setMsg('Se ha lesionado uno de los tuyos: elige quién entra.'); };
+    const hide = () => { if (document.hidden) game.pause(); };
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', hide);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', hide);
+      game.save();
+      sound.stop();
+    };
+  }, [game, m, me, redraw]);
+  // que no se apague la pantalla mientras se juega
+  useEffect(() => {
+    let lock: { release: () => Promise<void> } | null = null;
+    if (game.playing) (navigator as unknown as { wakeLock?: { request: (k: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {});
+    return () => { void lock?.release(); };
+  }, [game.playing]);
+  useEffect(() => { if (game.view && intro < 0) { game.view.cam = cam; game.view.snapCamera(); game.redraw(); } }, [cam, intro, game]);
+  useEffect(() => { if (game.view) { game.view.labels = names; game.redraw(); } }, [names, game]);
+  useEffect(() => { sound.mute(!game.playing); }, [game.playing]);
 
-  const frameState = (alpha: number, dtReal: number, eff: number) => {
-    const S = st.current;
-    const n = match.P.length;
-    const players: RPlayer[] = [];
-    for (const p of match.P) {
-      if (!p.on) continue;
-      const x0 = S.prev[p.i * 2] ?? p.x, x1 = S.cur[p.i * 2] ?? p.x;
-      const y0 = S.prev[p.i * 2 + 1] ?? p.y, y1 = S.cur[p.i * 2 + 1] ?? p.y;
-      const valid = x0 > -50;
-      const x = valid ? x0 + (x1 - x0) * alpha : x1, y = valid ? y0 + (y1 - y0) * alpha : y1;
-      S.runPh[p.i] = (S.runPh[p.i] ?? 0) + Math.hypot(p.vx, p.vy) * dtReal * 1.7 * Math.min(eff, 4);
-      players.push(toR(p, x, y, p.vx, p.vy, true));
-    }
-    const bx = (S.prev[n * 2] ?? match.bx) + ((S.cur[n * 2] ?? match.bx) - (S.prev[n * 2] ?? match.bx)) * alpha;
-    const by = (S.prev[n * 2 + 1] ?? match.by) + ((S.cur[n * 2 + 1] ?? match.by) - (S.prev[n * 2 + 1] ?? match.by)) * alpha;
-    const bz = (S.prev[n * 2 + 2] ?? 0) + ((S.cur[n * 2 + 2] ?? 0) - (S.prev[n * 2 + 2] ?? 0)) * alpha;
-    return { players, bx, by, bz, followDir: match.dir(me), speed: eff, dt: dtReal };
-  };
+  /* presentación: un once, el otro y a jugar */
+  const start = useCallback(() => {
+    setIntro(-1);
+    if (snd) sound.toggle(true);
+    if (game.view) { game.view.cam = cam; game.view.snapCamera(); }
+    sound.whistle(1);
+    game.play();
+  }, [game, cam, snd]);
+  const nextIntro = useCallback(() => (intro >= 1 ? start() : setIntro(intro + 1)), [intro, start]);
+  useEffect(() => {
+    if (intro < 0 || !ready) return;
+    const t = setTimeout(nextIntro, 6500);
+    return () => clearTimeout(t);
+  }, [intro, ready, nextIntro]);
+  const cards = useMemo(() => [cardTeam(m, 0, prep.coaches?.[0] ?? null), cardTeam(m, 1, prep.coaches?.[1] ?? null)] as const, [m, prep]);
 
-  const handleEvents = () => {
-    const S = st.current;
-    while (S.evIdx < match.events.length) {
-      const e = match.events[S.evIdx++]!;
-      if (['goal', 'red', 'penalty', 'injury', 'pen_miss', 'save_big', 'post'].includes(e.kind)) setBanner(e);
-      if (e.kind === 'goal') S.pendingGoal = match.t + 2.5;
-      if (e.kind === 'injury' && e.team === me && !delegated) {
-        setPaused(true);
-        setTab('subs');
-      }
-      setTick((x) => x + 1);
-    }
-    // guardar la repetición del gol un par de segundos después
-    if (S.pendingGoal > 0 && match.t >= S.pendingGoal) {
-      S.pendingGoal = -1;
-      const g = [...match.events].reverse().find((e) => e.kind === 'goal');
-      setGoalReplays((r) => [...r, { frames: match.replay.slice(), label: `${g?.min ?? ''} ${g?.text ?? ''}` }]);
-    }
-    if (match.t - S.lastAdvice >= 300 || (match.events.length && match.events[match.events.length - 1]!.kind === 'injury' && match.t - S.lastAdvice > 5)) {
-      S.lastAdvice = match.t;
-      setAdvice(match.advice(me).slice(0, 3));
-      setTick((x) => x + 1);
-    }
-    if (match.finished) {
-      setPaused(true);
-      setTick((x) => x + 1);
-    }
-  };
-
-  const apply = (iv: Parameters<Match['apply']>[0]) => {
-    const err = match.apply(iv);
-    setAdvice(match.advice(me).slice(0, 3));
-    setTick((x) => x + 1);
-    return err;
-  };
-
+  const change = (o: Partial<LiveOpts>) => { const n = { ...opts, ...o }; setOpts(n); game.set(n); };
+  const openSubs = () => { if (game.playing) game.pause(); setSubs(true); };
   const save = async () => {
     setSaving(true);
     try {
-      await call('saveLive', { fixtureId: prep.fixture.id, result: match.result() });
+      await call('saveLive', { fixtureId: prep.fixture.id, result: m.result() });
+      clearLive();
       notifyChange();
       onDone(true);
     } catch (e) {
-      alert((e as Error).message);
+      setMsg((e as Error).message);
       setSaving(false);
     }
   };
-
-  const fullscreen = async () => {
-    const el = wrap.current!;
+  const full = async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else {
-        await el.requestFullscreen();
-        try {
-          await (screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock('landscape');
-        } catch {
-          /* no siempre se puede */
-        }
+        await stage.current!.requestFullscreen();
+        await (screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock('landscape').catch(() => {});
       }
-    } catch {
-      /* sin pantalla completa */
-    }
+    } catch { /* no siempre se puede */ }
   };
-
-  const H = match.teams[0], A = match.teams[1];
-  const lastEvents = match.events.filter((e) => e.kind !== 'foul' || e.team === me).slice(-40).reverse();
-  void tick;
+  const H = m.teams[0], A = m.teams[1];
+  const goals = (tm: 0 | 1) => game.shown.filter((e) => e.kind === 'goal' && e.team === tm);
 
   return (
-    <div className="live-screen">
-      <div className="pitchwrap" ref={wrap}>
-        <canvas ref={canvas} className="pitch3d" onClick={() => setPaused((p) => !p)} />
-        <div className="hud">
-          <div className="hudscore">
-            <span className="hk" style={{ background: H.kit.shirt }} />
-            <b>{H.short}</b>
-            <span className="hs">{match.score[0]}-{match.score[1]}</span>
-            <b>{A.short}</b>
-            <span className="hk" style={{ background: A.kit.shirt }} />
-            <span className="hm">{match.finished ? 'Final' : match.minute()}</span>
+    <div className={`live ${intro >= 0 ? 'presenting' : ''}`}>
+      <div className="stage" ref={stage}>
+        <canvas ref={canvas} className="pitch3d" onClick={() => (intro >= 0 ? nextIntro() : gear ? setGear(false) : game.toggle())} />
+        <div ref={tagEl} className="ptag3d" />
+        <div className={`cut ${game.gap ? 'on' : ''}`} />
+        {intro >= 0 ? (
+          <div className="present" onClick={nextIntro}>
+            {ready ? <TeamSheet key={intro} team={cards[intro as 0 | 1]} side={intro as 0 | 1} /> : <p className="loading3d">Preparando el estadio…</p>}
+            <div className="pbar"><i className={intro === 0 ? 'on' : ''} /><i className={intro === 1 ? 'on' : ''} /><button onClick={(e) => { e.stopPropagation(); start(); }} disabled={!ready}>Empezar partido</button></div>
           </div>
-          {replay && <div className="hudrep">REPETICIÓN · {replay.label}</div>}
-          {!replay && speed === 'R' && !paused && <div className="hudspd">{effSpeed < 3 ? '▶ jugada' : '▶▶'}</div>}
-          {paused && !match.finished && !replay && <div className="hudpause">{match.t < 1 ? 'Toca ▶ para empezar' : halfShown && match.half === 2 && match.t < 45 * 60 + 3 ? 'Descanso' : 'Pausa'}</div>}
-          {banner && !replay && <EventBanner e={banner} me={me} onGone={() => setBanner(null)} />}
-          <button className="fsbtn" onClick={fullscreen} title="Pantalla completa">⛶</button>
-        </div>
-      </div>
-      <div className="livebar">
-        <button className="play" onClick={() => setPaused(!paused)} disabled={match.finished}>{paused ? '▶' : '❚❚'}</button>
-        <div className="chips">
-          {SPEED_LABEL.map(([v, l]) => (
-            <button key={String(v)} className={`chip ${speed === v ? 'on' : ''}`} onClick={() => setSpeed(v)}>{l}</button>
-          ))}
-        </div>
-      </div>
-      <div className="livebar2">
-        <div className="chips">
-          {([['tv', '📺 TV'], ['behind', '🎥 Detrás'], ['full', '🗺 Todo']] as [CamMode, string][]).map(([v, l]) => (
-            <button key={v} className={`chip ${cam === v ? 'on' : ''}`} onClick={() => setCam(v)}>{l}</button>
-          ))}
-          <button className={`chip ${brake ? 'on' : ''}`} onClick={() => setBrake(!brake)} title="Frena en ataques y defensas clave">🐢 Frenar en lo clave</button>
-          <button className={`chip ${labels ? 'on' : ''}`} onClick={() => setLabels(!labels)}>Nombres</button>
-        </div>
+        ) : (
+          <>
+            <div className="bug">
+              <i style={{ background: H.kit.shirt }} /><b>{H.short}</b><strong>{game.score[0]}–{game.score[1]}</strong><b>{A.short}</b><i style={{ background: A.kit.shirt }} />
+              <span ref={clock}>{m.finished ? 'Final' : m.minute()}</span>
+            </div>
+            <div className="topr">
+              <button aria-label={snd ? 'Quitar sonido' : 'Poner sonido'} onClick={() => { setSnd(!snd); sound.toggle(!snd); }}><Icon n={snd ? 'sound' : 'mute'} /></button>
+              <button aria-label="Ajustes del partido" onClick={() => setGear(!gear)}><Icon n="gear" /></button>
+              <button aria-label="Pantalla completa" onClick={full}><Icon n="full" /></button>
+            </div>
+            {game.replay && <button className="repl" onClick={() => game.endReplay()}>REPETICIÓN <small>{game.replay.label} · toca para saltar</small></button>}
+            {!game.playing && !m.finished && !game.replay && <button className="bigplay" onClick={() => game.play()}><Icon n="play" /><span>{game.halfTime ? 'Descanso · seguir' : resumed && !game.playing ? 'Seguir' : 'Pausa'}</span></button>}
+            {game.banner && !game.replay && <EventBanner key={`${game.banner.t}${game.banner.kind}`} e={game.banner} me={me} onGone={() => { game.banner = null; redraw(); }} />}
+            {glErr && <p className="glerr">{glErr}</p>}
+            <div className="ctl">
+              <button className="pp" aria-label={game.playing ? 'Pausa' : 'Seguir'} onClick={() => game.toggle()} disabled={m.finished}><Icon n={game.playing ? 'pause' : 'play'} /></button>
+              <div className="spd">
+                {([1, 2, 4, 8] as Speed[]).map((s) => <button key={s} className={opts.speed === s ? 'on' : ''} onClick={() => change({ speed: s })}>x{s}</button>)}
+              </div>
+              <button className="chg" onClick={openSubs} disabled={m.finished}><Icon n="swap" /> Cambios <em>{m.subsLeft[me]}</em></button>
+            </div>
+            {gear && (
+              <div className="gearbox">
+                <h4>Qué se ve</h4>
+                <div className="seg"><button className={opts.mode === 'resumen' ? 'on' : ''} onClick={() => change({ mode: 'resumen' })}>Lo importante</button><button className={opts.mode === 'entero' ? 'on' : ''} onClick={() => change({ mode: 'entero' })}>Partido entero</button></div>
+                {opts.mode === 'resumen' ? (
+                  <><h4>Duración a x1</h4><div className="seg">{[3, 5, 10, 15].map((x) => <button key={x} className={opts.minutes === x ? 'on' : ''} onClick={() => change({ minutes: x })}>{x} min</button>)}</div></>
+                ) : <p>Los 90 minutos sin cortes: a x1, en tiempo real.</p>}
+                <h4>Cámara</h4>
+                <div className="seg">{([['tv', 'Televisión'], ['behind', 'Detrás'], ['full', 'Todo']] as [Cam, string][]).map(([k, l]) => <button key={k} className={cam === k ? 'on' : ''} onClick={() => setCam(k)}>{l}</button>)}</div>
+                <label><input type="checkbox" checked={opts.replays} onChange={(e) => change({ replays: e.target.checked })} /> Repetir los goles (x1 y x2)</label>
+                <label><input type="checkbox" checked={names} onChange={(e) => setNames(e.target.checked)} /> Nombre de quien lleva el balón</label>
+                <h4>Calidad</h4>
+                <div className="seg">{([['auto', 'Automática'], ['alta', 'Alta'], ['baja', 'Ligera']] as ['auto' | 'alta' | 'baja', string][]).map(([k, l]) => <button key={k} className={quality === k ? 'on' : ''} onClick={() => { game.pause(); setQuality(k); }}>{l}</button>)}</div>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
-      {match.finished && (
-        <section className="hero">
-          <h3>Final del partido</h3>
-          <p className="big">{H.name} {match.score[0]}-{match.score[1]} {A.name}{match.pens ? ` (${match.pens[0]}-${match.pens[1]} pen.)` : ''}</p>
-          <div className="row">
-            <button onClick={save} disabled={saving}>{saving ? 'Guardando…' : 'Guardar y continuar'}</button>
-            <button className="sec" onClick={() => setTab('stats')}>Estadísticas</button>
+      {intro < 0 && (
+        <div className="livebody">
+          <Timeline game={game} me={me} />
+          {(m.finished || game.halfTime) && (
+            <section className="hero ftbox">
+              <h3>{m.finished ? 'Final' : m.half === 2 ? 'Descanso' : 'Prórroga'}</h3>
+              <div className="ftline"><span><Shirt kit={H.kit} size={30} />{H.name}</span><strong>{game.score[0]}–{game.score[1]}</strong><span>{A.name}<Shirt kit={A.kit} size={30} /></span></div>
+              {m.pens && <p className="small">Penaltis: {m.pens[0]}–{m.pens[1]}</p>}
+              <div className="ftgoals small"><span>{goals(0).map((e, i) => <div key={i}>{scorer(m, e)}</div>)}</span><span>{goals(1).map((e, i) => <div key={i}>{scorer(m, e)}</div>)}</span></div>
+              <div className="row">
+                {m.finished ? <button onClick={save} disabled={saving}>{saving ? 'Guardando…' : 'Guardar y continuar'}</button> : <><button onClick={() => game.play()}>Seguir</button><button className="sec" onClick={openSubs}>Hacer cambios</button></>}
+              </div>
+            </section>
+          )}
+          {game.replays.length > 0 && (
+            <div className="replist"><span>Repeticiones</span>{game.replays.map((g, i) => <button key={i} onClick={() => { game.pause(); game.startReplay(g); stage.current?.scrollIntoView({ block: 'start' }); }}>{g.label.split(' ')[0]}</button>)}</div>
+          )}
+          <Tabs value={tab} onChange={setTab} small options={[['feed', 'Partido'], ['tac', 'Táctica'], ['stats', 'Estadísticas'], ['rat', 'Notas']]} />
+          {tab === 'feed' && (
+            <>
+              <Assistant prep={prep} advice={advice} delegated={m.teams[me].ai} setDelegated={(v) => { game.act({ k: 'ai', v }); }} apply={(iv) => { const e = game.act({ k: 'apply', iv }); setMsg(e ?? 'Hecho'); setAdvice(m.advice(me).slice(0, 3)); }} match={m} me={me} />
+              <section>
+                <ul className="feed">
+                  {game.shown.filter((e) => e.kind !== 'foul' || e.team === me).slice(-40).reverse().map((e, i) => (
+                    <li key={i} className={`${e.kind} ${e.team === me ? 'mine' : e.team === -1 ? '' : 'rival'}`}>
+                      <span className="t">{e.min}</span>
+                      <span className="ic">{EV_ICON[e.kind] ?? '·'}</span>
+                      <span>{e.text}{e.xg !== undefined && ['goal', 'shot_saved', 'save_big', 'shot_wide', 'post', 'shot_blocked'].includes(e.kind) ? <small className="muted"> · xG {e.xg.toFixed(2)}</small> : null}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </>
+          )}
+          {tab === 'tac' && <LiveTactics game={game} me={me} />}
+          {tab === 'stats' && <LiveStats match={m} />}
+          {tab === 'rat' && <LiveRatings match={m} me={me} />}
+          {!m.finished && (
+            <div className="row">
+              <button className="sec" onClick={() => { game.pause(); setExit(true); }}>Salir del partido</button>
+            </div>
+          )}
+        </div>
+      )}
+      {subs && <SubsSheet game={game} me={me} onClose={(t) => { setSubs(false); if (t) { setMsg(t); game.play(); } }} />}
+      {exit && (
+        <div className="modal" onClick={() => setExit(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3>¿Qué hacemos con el partido?</h3>
+            <div className="stackb">
+              <button onClick={async () => { setExit(false); await game.finish(redraw); setTab('stats'); }}>Simular lo que queda</button>
+              <button className="sec" onClick={() => { game.save(); onDone(false); }}>Dejarlo a medias (se guarda en el {m.minute()})</button>
+              <button className="sec" onClick={() => setExit(false)}>Seguir jugando</button>
+            </div>
           </div>
-        </section>
-      )}
-
-      {goalReplays.length > 0 && (
-        <div className="chips replays">
-          <span className="muted small">Repetir:</span>
-          {goalReplays.map((g, i) => (
-            <button key={i} className="chip" onClick={() => { setPaused(true); setReplay({ frames: g.frames, i: 0, label: g.label }); }}>⚽ {g.label.split(' ')[0]}</button>
-          ))}
         </div>
       )}
-
-      <Tabs value={tab} onChange={setTab} small options={[['feed', 'Partido'], ['subs', `Cambios (${match.subsLeft[me]})`], ['tac', 'Táctica'], ['stats', 'Estadísticas'], ['rat', 'Notas']]} />
-
-      {tab === 'feed' && (
-        <>
-          <Assistant prep={prep} advice={advice} delegated={delegated} setDelegated={setDelegated} apply={(iv) => { apply(iv); }} match={match} me={me} />
-          <section>
-            <ul className="feed">
-              {lastEvents.map((e, i) => (
-                <li key={i} className={`${e.kind} ${e.team === me ? 'mine' : e.team === -1 ? '' : 'rival'}`}>
-                  <span className="t">{e.min}</span>
-                  <span className="ic">{EV_ICON[e.kind] ?? '·'}</span>
-                  <span>{e.text}{e.xg !== undefined && ['goal', 'shot_saved', 'save_big', 'shot_wide', 'post', 'shot_blocked'].includes(e.kind) ? <small className="muted"> · xG {f1(e.xg * 10) === '—' ? '' : e.xg.toFixed(2)}</small> : null}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        </>
-      )}
-      {tab === 'subs' && <Subs match={match} me={me} subOut={subOut} setSubOut={setSubOut} apply={apply} />}
-      {tab === 'tac' && <LiveTactics match={match} me={me} onChange={() => setTick((x) => x + 1)} />}
-      {tab === 'stats' && <LiveStats match={match} />}
-      {tab === 'rat' && <LiveRatings match={match} me={me} />}
-      {!match.finished && (
-        <div className="row">
-          <button className="sec" onClick={() => {
-            if (confirm('¿Simular lo que queda de partido al instante?')) {
-              match.teams[me].ai = true;
-              while (!match.finished) match.step();
-              handleEvents();
-              setTick((x) => x + 1);
-            }
-          }}>Terminar ya (simular resto)</button>
-          <button className="sec" onClick={() => { if (confirm('¿Salir sin guardar? El partido quedará pendiente.')) onDone(false); }}>Salir</button>
-        </div>
-      )}
+      <Toast text={msg} />
     </div>
   );
+}
+
+const scorer = (m: Match, e: MatchEvent) => `${m.P.find((p) => p.info.id === e.pid)?.info.short ?? ''} ${e.min}`;
+
+/** Lo que ha pasado hasta ahora, sobre una línea con los 90 minutos. */
+function Timeline({ game, me }: { game: LiveGame; me: 0 | 1 }) {
+  const m = game.match;
+  const total = m.half > 2 ? 120 : 90;
+  const x = (t: number) => `${Math.min(100, (t / 60 / total) * 100)}%`;
+  return (
+    <div className="tline90" aria-hidden>
+      <i className="done" style={{ width: x(m.t) }} />
+      <i className="ht" />
+      {game.shown.filter((e) => ['goal', 'red', 'yellow', 'sub', 'pen_miss'].includes(e.kind)).map((e, i) => (
+        <span key={i} className={`${e.kind} ${e.team === me ? 'up' : 'dn'}`} style={{ left: x(e.t) }} />
+      ))}
+    </div>
+  );
+}
+
+/* ================= Cambios ================= */
+function SubsSheet({ game, me, onClose }: { game: LiveGame; me: 0 | 1; onClose: (done: string | null) => void }) {
+  const m = game.match;
+  const kit = m.teams[me].kit;
+  const base = m.tactic[me];
+  const on0 = useMemo(() => m.onPitch[me].map((i) => m.P[i]!), [m, me]);
+  const slots0 = useMemo(() => base.slots.map((s, i) => ({ ...s, pid: on0.find((p) => p.slot === i)?.info.id ?? null })), [base, on0]);
+  const [slots, setSlots] = useState(slots0);
+  const [sel, setSel] = useState<Pick | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const bp = useMemo(() => {
+    const out = new Map<number, BP>();
+    for (const p of m.P) {
+      if (p.team !== me) continue;
+      const gone = p.exitT !== null || p.sentOff;
+      out.set(p.info.id, { id: p.info.id, short: p.info.short, positions: p.info.positions, attrs: p.info.attrs, foot: p.info.foot, weak_foot: p.info.weak_foot, ovr: Math.round(p.info.ovr), condition: Math.round(p.energy), available: !gone, nationality: p.info.nat ?? 'ES', shirt: p.info.shirt, note: p.on ? m.liveRating(p) : undefined, tag: `${p.sentOff ? '🟥' : p.yellow ? '🟨' : ''}${p.injured ? '🚑' : ''}${gone && !p.sentOff ? '(ya ha salido)' : ''}` || undefined, locked: gone ? 'fuera' : undefined });
+    }
+    for (const p of game.prep.notCalled ?? []) out.set(p.id, { ...(p as unknown as SquadPlayer), shirt: p.shirt, available: false, tag: p.injury > 0 ? '🚑' : p.ban > 0 ? '⛔' : undefined });
+    return out;
+  }, [m, me, game]);
+  const was = new Set(slots0.map((s) => s.pid)), now = new Set(slots.map((s) => s.pid));
+  const outs = slots0.map((s) => s.pid).filter((x): x is number => x !== null && !now.has(x));
+  const ins = slots.map((s) => s.pid).filter((x): x is number => x !== null && !was.has(x));
+  const marks = new Map<number, 'in' | 'out'>([...ins.map((x) => [x, 'in'] as const), ...outs.map((x) => [x, 'out'] as const)]);
+  const benchIds = m.bench[me].map((i) => m.P[i]!.info.id).filter((id) => !now.has(id));
+  const goneIds = m.P.filter((p) => p.team === me && !p.on && p.exitT !== null).map((p) => p.info.id);
+  const bench = [...outs, ...benchIds.filter((x) => !outs.includes(x)), ...goneIds];
+  const moved = slots.some((s, i) => { const o = slots0[i]!; return s.row !== o.row || s.col !== o.col || (s.pid !== o.pid && (s.pid === null || was.has(s.pid))); });
+  const left = m.subsLeft[me];
+  const name = (id: number) => bp.get(id)?.short ?? '';
+  const say = (t: string) => { setErr(t); return undefined; };
+  const selP = sel ? bp.get('pid' in sel ? sel.pid : slots[sel.slot]?.pid ?? -1) : undefined;
+
+  const confirm = () => {
+    // primero los cambios (cada uno entra por uno que sale) y luego la colocación final
+    const pair = ins.map((id, k) => { const i = slots.findIndex((s) => s.pid === id); const o = slots0[i]!.pid; return [o !== null && outs.includes(o) ? o : null, id, k] as [number | null, number, number]; });
+    const free = outs.filter((o) => !pair.some((p) => p[0] === o));
+    for (const p of pair) p[0] ??= free.shift() ?? null;
+    for (const [o, i] of pair) {
+      if (o === null) continue;
+      const e = game.act({ k: 'apply', iv: { team: me, sub: { out: o, in: i } } });
+      if (e) return setErr(e);
+    }
+    if (moved || pair.some(([o, i]) => slots0.find((s) => s.pid === o) !== slots0[slots.findIndex((s) => s.pid === i)])) game.act({ k: 'reform', t: { ...m.tactic[me], formation: moved && slots.some((s, i) => s.row !== slots0[i]!.row || s.col !== slots0[i]!.col) ? guessFormation(slots) : m.tactic[me].formation, slots } });
+    onClose(ins.length ? `${ins.length === 1 ? 'Cambio hecho' : `${ins.length} cambios hechos`}` : 'Colocación cambiada');
+  };
+
+  return (
+    <div className="sheet">
+      <header>
+        <div><h2>Cambios</h2><p>{left - ins.length > 0 ? `Te ${left - ins.length === 1 ? 'queda 1' : `quedan ${left - ins.length}`}` : 'No te quedan más'} · {m.finished ? 'Final' : m.minute()} · {game.score[0]}–{game.score[1]}</p></div>
+        <button className="xbtn" aria-label="Cerrar" onClick={() => onClose(null)}>✕</button>
+      </header>
+      <div className="sheet-body">
+        <LineupBoard
+          slots={slots} players={bp} bench={bench} rest={(game.prep.notCalled ?? []).map((p) => p.id)} restLocked kit={kit} gkKit={gkKitsOf(m.teams[0].kit, m.teams[1].kit)[me]} sel={sel} setSel={(p) => { setErr(null); setSel(p); }} marks={marks}
+          onMove={(i, row, col) => {
+            if ((row === 0) !== (slots[i]!.row === 0)) return say('El portero solo puede ir en la portería.');
+            const pos = slotPos({ row, col });
+            const role = emptySlotRole(row, col, slots[i]!.role, pos);
+            setSlots(slots.map((s, k) => (k === i ? { ...s, row, col, role } : s)));
+          }}
+          onSwap={(a, b) => {
+            if ((slots[a]!.row === 0) !== (slots[b]!.row === 0)) return say('El portero solo puede ir en la portería.');
+            setSlots(slots.map((s, k) => (k === a ? { ...s, pid: slots[b]!.pid } : k === b ? { ...s, pid: slots[a]!.pid } : s)));
+          }}
+          onPut={(i, pid) => {
+            if (slots[i]!.pid === null) return say('Con uno menos no puedes meter a otro: quita a alguien.');
+            if (!was.has(pid) && ins.length >= left && was.has(slots[i]!.pid)) return say(left ? `Solo te quedan ${left}.` : 'No te quedan cambios.');
+            setSlots(slots.map((s, k) => (k === i ? { ...s, pid } : s)));
+          }}
+          panel={<p className={`lhint ${err ? 'bad' : ''}`}>{err ?? (selP ? ('slot' in sel! ? `${selP.short}: toca quién entra, o con quién se cambia el sitio.` : `${selP.short}: toca a quién sustituye.`) : 'Arrastra a un suplente sobre quien sale (mantén pulsado un instante), o toca uno y luego el otro.')}</p>}
+        />
+      </div>
+      <footer>
+        {ins.length > 0 && <div className="subline">{ins.map((i, k) => <span key={i}><b className="good">↑ {name(i)}</b> <span className="bad">↓ {name(outs[k] ?? 0)}</span></span>)}</div>}
+        <div className="row">
+          <button className="sec" onClick={() => { setSlots(slots0); setSel(null); setErr(null); }} disabled={!ins.length && !moved}>Deshacer</button>
+          <button className="grow" onClick={confirm} disabled={!ins.length && !moved}>{ins.length ? `Hacer ${ins.length === 1 ? 'el cambio' : `los ${ins.length} cambios`}` : moved ? 'Aplicar colocación' : 'Sin cambios'}</button>
+        </div>
+      </footer>
+    </div>
+  );
+}
+function emptySlotRole(row: number, col: number, role: string, pos: string): string {
+  void row; void col;
+  return ROLE[role]?.pos.includes(pos as never) ? role : defaultRole(pos as never);
 }
 
 const EV_ICON: Record<string, string> = { goal: '⚽', shot_saved: '🧤', save_big: '🧤', shot_wide: '↗', shot_blocked: '⛔', post: '🥅', corner: '⛳', yellow: '🟨', red: '🟥', sub: '🔁', offside: '🚩', injury: '🚑', half: '⏸', full: '🏁', penalty: '❗', pen_miss: '✖', freekick: '🎯', tactic: '📋', kickoff: '▶', info: 'ℹ', foul: '·', chance: '!' };
-
-function EventBanner({ e, me, onGone }: { e: MatchEvent; me: 0 | 1; onGone: () => void }) {
-  useEffect(() => {
-    const t = setTimeout(onGone, e.kind === 'goal' ? 3500 : 2200);
-    return () => clearTimeout(t);
-  }, [e, onGone]);
-  const good = (e.team === me) === (e.kind === 'goal' || e.kind === 'post' || e.kind === 'penalty');
-  return <div className={`evbanner ${e.kind} ${good ? 'good' : 'bad'}`}>{EV_ICON[e.kind]} {e.kind === 'goal' ? '¡GOOOL! ' : ''}{e.text}</div>;
-}
-
-function Assistant({ prep, advice, delegated, setDelegated, apply, match, me }: { prep: LivePrep; advice: ReturnType<Match['advice']>; delegated: boolean; setDelegated: (v: boolean) => void; apply: (iv: NonNullable<ReturnType<Match['advice']>[number]['iv']>) => void; match: Match; me: 0 | 1 }) {
-  const name = prep.assistant?.name ?? 'Tu entrenador';
-  const [done, setDone] = useState<Set<string>>(new Set());
-  const t = match.t / 60;
-  const showChanges = t < 2 && prep.changes.length > 0;
-  return (
-    <section className="assist">
-      <div className="ahead">
-        <span className="avatar">🧑‍💼</span>
-        <div>
-          <b>{name}</b> <span className="muted small">· entrenador</span>
-          <label className="small delegate">
-            <input type="checkbox" checked={delegated} onChange={(e) => setDelegated(e.target.checked)} /> Que haga él los cambios
-          </label>
-        </div>
-      </div>
-      {showChanges && <p className="small">Antes de empezar: {prep.changes.join('; ')}.</p>}
-      {t < 1 && <p className="small">Tranquilo, te iré avisando de lo que vea durante el partido.</p>}
-      {advice.length === 0 && t >= 1 && <p className="small muted">Ahora mismo no cambiaría nada.</p>}
-      {advice.map((a, i) => (
-        <div key={i} className="advice">
-          <div>
-            <b>{a.text}</b>
-            <div className="small muted">{a.why}</div>
-          </div>
-          {a.iv && !done.has(a.text) && (
-            <button className="small-btn" onClick={() => { apply(a.iv!); setDone(new Set([...done, a.text])); }}>Hacerlo</button>
-          )}
-          {done.has(a.text) && <span className="good small">Hecho</span>}
-        </div>
-      ))}
-      {t >= 5 && (() => {
-        const a = match.stats[me].xg, b = match.stats[1 - me]!.xg;
-        const txt = Math.abs(a - b) < 0.25 ? 'Partido igualado.' : a > b ? 'Estamos generando más que ellos.' : 'Ellos están llegando más que nosotros.';
-        return <p className="small muted">{txt} xG {a.toFixed(2)} – {b.toFixed(2)} · posesión {Math.round((match.stats[me].poss / Math.max(1, match.stats[0].poss + match.stats[1].poss)) * 100)} %</p>;
-      })()}
-    </section>
-  );
-}
-
-function Subs({ match, me, subOut, setSubOut, apply }: { match: Match; me: 0 | 1; subOut: number | null; setSubOut: (v: number | null) => void; apply: (iv: Parameters<Match['apply']>[0]) => string | null }) {
-  const on = match.onPitch[me].map((i) => match.P[i]!).sort((a, b) => match.tactic[me].slots[a.slot]!.row - match.tactic[me].slots[b.slot]!.row);
-  const bench = match.bench[me].map((i) => match.P[i]!).filter((p) => !p.usedSub && p.exitT === null);
-  const outP = on.find((p) => p.info.id === subOut);
-  const [msg, setMsg] = useState<string | null>(null);
-  return (
-    <section>
-      <p className="small muted">{match.subsLeft[me] > 0 ? 'Toca quién sale y luego quién entra. Verás cómo rendiría el que entra en ese puesto.' : 'No quedan cambios.'}</p>
-      <div className="lineup">
-        {on.map((p) => (
-          <div key={p.i} className={`lrow tap ${subOut === p.info.id ? 'sel' : ''} ${p.injured ? 'inj' : ''}`} onClick={() => setSubOut(subOut === p.info.id ? null : p.info.id)}>
-            <span className="num">{p.info.shirt}</span>
-            <span className="pp">{posEs(p.pos)}</span>
-            <span className="nm">{p.info.short}{p.yellow ? ' 🟨' : ''}{p.injured ? ' 🚑' : ''}</span>
-            <span className="en"><Bar v={p.energy} /></span>
-            <Rating v={match.liveRating(p)} />
-          </div>
-        ))}
-      </div>
-      {outP && (
-        <>
-          <h3>Entra por {outP.info.short} ({posEs(outP.pos)})</h3>
-          <div className="lineup">
-            {bench.map((b) => {
-              const fit = roleRating(b.info.attrs, b.info.positions, outP.pos, outP.role, b.info.foot, b.info.weak_foot);
-              return (
-                <div key={b.i} className="lrow tap" onClick={() => {
-                  const e = apply({ team: me, sub: { out: outP.info.id, in: b.info.id } });
-                  setMsg(e ?? `Entra ${b.info.short}`);
-                  setSubOut(null);
-                }}>
-                  <span className="num">{b.info.shirt}</span>
-                  <span className="pp">{posEs(b.info.positions[0]!)}</span>
-                  <span className="nm">{b.info.short}</span>
-                  <span className="small muted">en {posEs(outP.pos)}:</span>
-                  <b>{Math.round(fit)}</b>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
-      {msg && <p className="ok small">{msg}</p>}
-    </section>
-  );
-}
-
-function LiveTactics({ match, me, onChange }: { match: Match; me: 0 | 1; onChange: () => void }) {
-  const I = match.tactic[me].instr;
-  const set = (o: Partial<Instructions>) => {
-    match.apply({ team: me, instr: o });
-    onChange();
-  };
-  const step = (k: keyof Instructions, d: number, lo = 0, hi = 100) => set({ [k]: Math.max(lo, Math.min(hi, (I[k] as number) + d)) } as Partial<Instructions>);
-  const changeFormation = (f: string) => {
-    const players: SquadPlayer[] = match.onPitch[me].map((i) => match.P[i]!).map((p) => ({ id: p.info.id, short: p.info.short, positions: p.info.positions, attrs: p.info.attrs, foot: p.info.foot, weak_foot: p.info.weak_foot, ovr: p.info.ovr, condition: p.energy, available: true, nationality: 'ES' }));
-    const slots = pickLineup(emptySlots(f), players);
-    // si hay uno menos, el hueco de arriba queda vacío
-    match.reform(me, { ...match.tactic[me], formation: f, slots });
-    onChange();
-  };
-  const row = (label: string, k: keyof Instructions, lo: string, hi: string) => (
-    <div className="irow">
-      <span>{label}</span>
-      <button className="sec small-btn" onClick={() => step(k, -15)}>−</button>
-      <span className="ival">{(I[k] as number) < 35 ? lo : (I[k] as number) > 65 ? hi : 'Normal'}</span>
-      <button className="sec small-btn" onClick={() => step(k, 15)}>+</button>
-    </div>
-  );
-  return (
-    <section>
-      <div className="irow">
-        <span>Mentalidad</span>
-        <button className="sec small-btn" onClick={() => set({ mentality: Math.max(1, I.mentality - 1) })}>−</button>
-        <span className="ival">{['', 'Muy defensiva', 'Defensiva', 'Equilibrada', 'Ofensiva', 'Muy ofensiva'][I.mentality]}</span>
-        <button className="sec small-btn" onClick={() => set({ mentality: Math.min(5, I.mentality + 1) })}>+</button>
-      </div>
-      {row('Presión', 'press', 'Baja', 'Alta')}
-      {row('Línea defensiva', 'line', 'Baja', 'Alta')}
-      {row('Pase', 'passing', 'Corto', 'Directo')}
-      {row('Ritmo', 'tempo', 'Lento', 'Rápido')}
-      {row('Amplitud', 'width', 'Estrecha', 'Ancha')}
-      {row('Centros', 'crosses', 'Pocos', 'Muchos')}
-      <div className="row">
-        <label><input type="checkbox" checked={I.counter} onChange={(e) => set({ counter: e.target.checked })} /> Contragolpe</label>
-        <label><input type="checkbox" checked={I.offside} onChange={(e) => set({ offside: e.target.checked })} /> Fuera de juego</label>
-        <label><input type="checkbox" checked={I.timeWasting} onChange={(e) => set({ timeWasting: e.target.checked })} /> Perder tiempo</label>
-      </div>
-      <div className="row">
-        <span>Formación</span>
-        <select value={match.tactic[me].formation} onChange={(e) => changeFormation(e.target.value)}>
-          {FORMATION_NAMES.map((f) => <option key={f}>{f}</option>)}
-        </select>
-      </div>
-      <p className="small muted">Al cambiar de formación, tu entrenador coloca a los 11 que están en el campo donde mejor rinden.</p>
-      <MiniBoard match={match} me={me} />
-    </section>
-  );
-}
-
-function MiniBoard({ match, me }: { match: Match; me: 0 | 1 }) {
-  const t = match.tactic[me];
-  const on = match.onPitch[me].map((i) => match.P[i]!);
-  return (
-    <svg viewBox="0 0 100 64" className="miniboard">
-      <rect x="0" y="0" width="100" height="64" fill="#2f7d38" rx="2" />
-      <line x1="50" y1="0" x2="50" y2="64" stroke="#fff" strokeOpacity="0.4" strokeWidth="0.4" />
-      {on.map((p) => {
-        const s = t.slots[p.slot]!;
-        const x = 6 + s.row * 17, y = 6 + s.col * 13;
-        return (
-          <g key={p.i}>
-            <circle cx={x} cy={y} r="3.4" fill={match.teams[me].kit.shirt} stroke="#111" strokeWidth="0.5" />
-            <text x={x} y={y + 7.5} fontSize="3.2" textAnchor="middle" fill="#fff">{p.info.short.split(' ').slice(-1)[0]}</text>
-            <text x={x} y={y + 1.2} fontSize="2.8" textAnchor="middle" fill="#111" fontWeight="700">{posEs(slotPos(s))}</text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
 
 function LiveStats({ match }: { match: Match }) {
   const [a, b] = match.stats;
@@ -582,5 +487,92 @@ function LiveRatings({ match, me }: { match: Match; me: 0 | 1 }) {
         </section>
       ))}
     </>
+  );
+}
+
+function EventBanner({ e, me, onGone }: { e: MatchEvent; me: 0 | 1; onGone: () => void }) {
+  useEffect(() => {
+    const t = setTimeout(onGone, e.kind === 'goal' ? 3500 : 2200);
+    return () => clearTimeout(t);
+  }, [e, onGone]);
+  const good = (e.team === me) === (e.kind === 'goal' || e.kind === 'post' || e.kind === 'penalty');
+  return <div className={`evbanner ${e.kind} ${good ? 'good' : 'bad'}`}>{EV_ICON[e.kind]} {e.kind === 'goal' ? '¡GOOOL! ' : ''}{e.text}</div>;
+}
+
+function Assistant({ prep, advice, delegated, setDelegated, apply, match, me }: { prep: LivePrep; advice: ReturnType<Match['advice']>; delegated: boolean; setDelegated: (v: boolean) => void; apply: (iv: NonNullable<ReturnType<Match['advice']>[number]['iv']>) => void; match: Match; me: 0 | 1 }) {
+  const name = prep.assistant?.name ?? 'Tu entrenador';
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const t = match.t / 60;
+  const showChanges = t < 2 && prep.changes.length > 0;
+  return (
+    <section className="assist">
+      <div className="ahead">
+        <span className="avatar">🧑‍💼</span>
+        <div>
+          <b>{name}</b> <span className="muted small">· entrenador</span>
+          <label className="small delegate">
+            <input type="checkbox" checked={delegated} onChange={(e) => setDelegated(e.target.checked)} /> Que haga él los cambios
+          </label>
+        </div>
+      </div>
+      {showChanges && <p className="small">Antes de empezar: {prep.changes.join('; ')}.</p>}
+      {t < 1 && <p className="small">Tranquilo, te iré avisando de lo que vea durante el partido.</p>}
+      {advice.length === 0 && t >= 1 && <p className="small muted">Ahora mismo no cambiaría nada.</p>}
+      {advice.map((a, i) => (
+        <div key={i} className="advice">
+          <div>
+            <b>{a.text}</b>
+            <div className="small muted">{a.why}</div>
+          </div>
+          {a.iv && !done.has(a.text) && (
+            <button className="small-btn" onClick={() => { apply(a.iv!); setDone(new Set([...done, a.text])); }}>Hacerlo</button>
+          )}
+          {done.has(a.text) && <span className="good small">Hecho</span>}
+        </div>
+      ))}
+      {t >= 5 && (() => {
+        const a = match.stats[me].xg, b = match.stats[1 - me]!.xg;
+        const txt = Math.abs(a - b) < 0.25 ? 'Partido igualado.' : a > b ? 'Estamos generando más que ellos.' : 'Ellos están llegando más que nosotros.';
+        return <p className="small muted">{txt} xG {a.toFixed(2)} – {b.toFixed(2)} · posesión {Math.round((match.stats[me].poss / Math.max(1, match.stats[0].poss + match.stats[1].poss)) * 100)} %</p>;
+      })()}
+    </section>
+  );
+}
+
+
+function LiveTactics({ game, me }: { game: LiveGame; me: 0 | 1 }) {
+  const m = game.match;
+  const I = m.tactic[me].instr;
+  const [draft, setDraft] = useState<Partial<Instructions>>({});
+  const t = useRef(0);
+  // los deslizadores se aplican al soltar (un pelín después), no a cada paso
+  const set = (o: Partial<Instructions>, now = false) => {
+    const d = { ...draft, ...o };
+    setDraft(d);
+    clearTimeout(t.current);
+    t.current = window.setTimeout(() => { game.act({ k: 'apply', iv: { team: me, instr: d } }); setDraft({}); }, now ? 0 : 350);
+  };
+  const v = { ...I, ...draft };
+  const changeFormation = (f: string) => {
+    const players: SquadPlayer[] = m.onPitch[me].map((i) => m.P[i]!).map((p) => ({ id: p.info.id, short: p.info.short, positions: p.info.positions, attrs: p.info.attrs, foot: p.info.foot, weak_foot: p.info.weak_foot, ovr: p.info.ovr, condition: p.energy, available: true, nationality: 'ES' }));
+    game.act({ k: 'reform', t: { ...m.tactic[me], formation: f, slots: pickLineup(emptySlots(f), players) } });
+  };
+  return (
+    <section>
+      <h3>Formación</h3>
+      <div className="fchips">{(FORMATION_NAMES.includes(m.tactic[me].formation) ? FORMATION_NAMES : [m.tactic[me].formation, ...FORMATION_NAMES]).map((f) => <button key={f} className={f === m.tactic[me].formation ? 'on' : ''} onClick={() => f !== m.tactic[me].formation && changeFormation(f)}>{f}</button>)}</div>
+      <p className="small muted">Tu entrenador recoloca a los que están en el campo donde mejor rinden. Para mover a uno concreto, usa Cambios.</p>
+      <h3>Mentalidad</h3>
+      <div className="seg five">{['Muy def.', 'Defensiva', 'Normal', 'Ofensiva', 'Muy of.'].map((l, i) => <button key={l} className={v.mentality === i + 1 ? 'on' : ''} onClick={() => set({ mentality: i + 1 }, true)}>{l}</button>)}</div>
+      <Slider label="Presión" v={v.press} lo="Bloque bajo" hi="Presión alta" onChange={(x) => set({ press: x })} />
+      <Slider label="Línea defensiva" v={v.line} lo="Hundida" hi="Adelantada" onChange={(x) => set({ line: x })} />
+      <Slider label="Estilo de pase" v={v.passing} lo="Toque corto" hi="Directo" onChange={(x) => set({ passing: x })} />
+      <Slider label="Ritmo" v={v.tempo} lo="Pausado" hi="Rápido" onChange={(x) => set({ tempo: x })} />
+      <Slider label="Amplitud" v={v.width} lo="Estrecho" hi="Ancho" onChange={(x) => set({ width: x })} />
+      <Slider label="Centros" v={v.crosses} lo="Pocos" hi="Muchos" onChange={(x) => set({ crosses: x })} />
+      <label className="row"><input type="checkbox" checked={v.counter} onChange={(e) => set({ counter: e.target.checked }, true)} /> Contragolpe al robar</label>
+      <label className="row"><input type="checkbox" checked={v.offside} onChange={(e) => set({ offside: e.target.checked }, true)} /> Tirar el fuera de juego</label>
+      <label className="row"><input type="checkbox" checked={v.timeWasting} onChange={(e) => set({ timeWasting: e.target.checked }, true)} /> Perder tiempo si ganamos</label>
+    </section>
   );
 }

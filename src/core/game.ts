@@ -6,7 +6,7 @@ import { Rng } from './rng';
 import { type Db, bumpRevision, getSetting, setSetting, transaction } from './schema';
 import {
   type FixtureRow, afterMatchDay, dailyUpdate, endSeason, getClub, getUniverse, isKnockout, nextEventDay, playDay, readyTactic, resultNews, saveResult,
-  seasonFinished, suggestTactic, teamsFor, userFixtureOn, clubPlayers, toSquad,
+  kitsOf, seasonFinished, suggestTactic, teamsFor, userFixtureOn, clubPlayers, toSquad,
 } from './season';
 import type { Tactic } from './tactics';
 import { createUniverse, dayLabel, SEASON_END_DAY } from './world';
@@ -102,6 +102,11 @@ export interface LivePrep {
   delegate: string;
   assistant: { name: string; quality: number } | null;
   calibration: 'ficticio' | 'real';
+  /** Los tuyos que se han quedado fuera de la convocatoria. */
+  notCalled: ReturnType<typeof tacticScreen>['players'];
+  capacity: number;
+  night: boolean;
+  coaches: [string | null, string | null];
 }
 export function prepareLive(db: Db, fixtureId: number): LivePrep {
   const u = getUniverse(db)!;
@@ -119,7 +124,14 @@ export function prepareLive(db: Db, fixtureId: number): LivePrep {
     label: f.label ?? `Jornada ${f.round}`, stadium: f.comp_id === 3 && f.round === 6 ? 'La Cartuja (Sevilla)' : hc.stadium, delegate,
     assistant: c.assistant ? JSON.parse(c.assistant) : null,
     calibration: getWorld(db).mode,
+    notCalled: matchRest(db, new Set((userSide === 0 ? t.home : t.away).squad.map((p) => p.id))),
+    capacity: hc.capacity, night: (f.seed >>> 3) % 5 < 3,
+    coaches: [coachOf(db, f.home_id)?.name ?? null, coachOf(db, f.away_id)?.name ?? null],
   };
+}
+
+function matchRest(db: Db, called: Set<number>) {
+  return tacticScreen(db).players.filter((p) => !called.has(p.id)).sort((a, b) => b.ovr - a.ovr);
 }
 
 /** Guarda el partido jugado en directo y juega el resto de la jornada. */
@@ -146,6 +158,7 @@ export function tacticScreen(db: Db) {
   const rows = clubPlayers(db, u.user_club_id!);
   return {
     tactic: r.tactic,
+    kit: kitsOf(getClub(db, u.user_club_id!)).home,
     changes: r.changes,
     players: rows.map((p) => ({ ...toSquad(p), name: p.name, shirt: p.shirt, morale: p.morale, form: p.form, injury: p.injury_days, ban: p.ban, age: u.season - p.birth_year, height: p.height })),
   };

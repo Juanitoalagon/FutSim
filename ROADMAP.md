@@ -13,6 +13,8 @@ Ordenadas por lo que creo que más aporta:
 9. Selecciones y parones internacionales.
 10. Caras: avatares generados más variados (pelo, barba, tono de piel por nacionalidad). No se usan fotos reales.
 
-Ajustes pendientes del motor:
+Ajustes pendientes del partido en 3D:
 
-- Los mediapuntas y segundos delanteros con atributos reales acaparan muchos goles; los extremos marcan poco. Hay que repartir mejor (movimientos de los extremos hacia dentro).
+- Más celebraciones y gestos (controles con el pecho, regates con nombre propio, protestas).
+- Botón de repetición para cualquier ocasión, no solo los goles, y elegir la cámara.
+- Probar en más móviles: la calidad se baja sola si va lento (resolución y luego sombras).

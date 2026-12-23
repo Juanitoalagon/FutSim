@@ -2,7 +2,19 @@
 
 Simulador y gestión de fútbol para el móvil. Funciona sin conexión y todo se guarda en el dispositivo (SQLite en el navegador). Hecho con la misma base que *Basketball Manager Advanced*.
 
-**Versión 1.1.0**
+**Versión 1.2.0**
+
+## Novedades de la 1.2
+
+- **Partido nuevo en 3D**: jugadores de proporciones reales que andan, trotan, esprintan, golpean, saltan, se tiran y celebran; balón de tamaño real que rueda, bota y se conduce a toques; árbitros, estadio con público, redes que se mueven, día y noche. Nadie aparece de golpe en otro sitio: a los balones sueltos se llega corriendo.
+- **Un partido dura unos 5 minutos a x1**: se ven a velocidad natural las jugadas que importan y entre una y otra corre el reloj. x2 (~3 min), x4 (~1,5) y x8 (~1) enseñan menos jugadas. Los goles salen siempre. En el engranaje: 3, 5, 10 o 15 minutos, o el partido entero en tiempo real.
+- **Presentación de los dos onces** antes de empezar: cada uno en su sitio, con su media, dorsal y nombre.
+- **Cambios**: el once en el campo, debajo el banquillo y al final los no convocados. Se arrastra o se toca, se preparan varios y se confirman juntos.
+- **Pizarra con arrastrar**: mueves a un jugador a otra zona, lo cambias por un compañero o por alguien del banquillo viendo su media en cada sitio.
+- **Guardado**: partido a medias que se puede retomar, copias dentro del móvil (una automática tras cada partido), aviso si está abierta en otra pestaña y alternativa si el navegador no admite el almacenamiento principal.
+- **Instalar**: botón propio, estado de «lista para usar sin conexión» y ayuda para Xiaomi.
+- Sonido de estadio opcional (generado, sin archivos), repetición de los goles desde detrás de la portería y menús nuevos.
+- Motor recalibrado: goleadores, faltas y penaltis en cifras normales; el mediapunta ya no marca de más.
 
 ## Novedades de la 1.1
 
@@ -18,8 +30,8 @@ Simulador y gestión de fútbol para el móvil. Funciona sin conexión y todo se
 
 - **LaLiga EA Sports y LaLiga Hypermotion 2026-27** con los 42 clubes reales (nombre, ciudad, estadio y colores), **Copa del Rey** a partido único y **play-off de ascenso**. Debajo, la Primera Federación (Real Zaragoza, Huesca, Mirandés, Cultural…), de donde suben 4 cada verano.
 - **Plantillas provisionales inventadas** (25 por club, nivel parecido al real) hasta que importas las reales en *Club › Datos*.
-- **Motor de partido posicional**: 22 jugadores se mueven según formación, rol e instrucciones; pases, regates, centros, tiros, faltas, tarjetas, balón parado, fueras de juego, lesiones y cansancio salen de sus atributos (los 34 de EA). Calibrado con medias de LaLiga: unos 2,6 goles, 25 tiros, 83 % de acierto en el pase, 24 faltas, 4 amarillas y 10 córners por partido; el local gana ~45 % y empata ~27 %.
-- **Directo en 3D sencillo**: campo horizontal, gradas, porterías con red, jugadores con su equipación (rayas, aros, banda…), balón con sombra. Cámaras **TV** (lateral con teleobjetivo), **Detrás** (sigue el ataque de tu equipo) y **Todo**. Velocidades x1 a x16 y **Resumen**, que va rápido y frena solo en las jugadas clave; «Frenar en lo clave» hace lo mismo con cualquier velocidad. **Repetición** de cada gol. Pantalla completa en horizontal.
+- **Motor de partido posicional**: 22 jugadores se mueven según formación, rol e instrucciones; pases, regates, centros, tiros, faltas, tarjetas, balón parado, fueras de juego, lesiones y cansancio salen de sus atributos (los 34 de EA). Calibrado con medias de LaLiga: unos 2,6 goles, 19 tiros, 83 % de acierto en el pase, 23 faltas, 4 amarillas y 12 córners por partido; el local gana ~45 % y empata ~27 %.
+- **Directo en 3D** (three.js, modelo de jugador propio): cámaras **TV**, **Detrás** (sigue el ataque de tu equipo) y **Todo**. Pantalla completa en horizontal.
 - **Entrenador**: previa del rival con consejos, avisos en directo (cansancio, amarillas, quién no está en el partido, cómo va el xG) con botón «Hacerlo», y puedes delegarle los cambios o todo.
 - **Pizarra táctica tipo Football Manager**: 11 formaciones o la tuya propia moviendo huecos por 30 zonas. Al tocar un jugador, cada zona muestra **su media allí y el rol en el que rinde mejor**. 26 roles con su propia media (lateral defensivo, lateral ofensivo, lateral por dentro, carrilero, pivote, organizador, interior llegador, extremo a pierna cambiada, falso 9, ariete…), que cambian cómo se mueve el jugador. Instrucciones de ataque (mentalidad, pase, ritmo, amplitud, centros, por dónde jugar, contragolpe…) y de defensa (línea, presión, compactación, entradas, fuera de juego). Lanzadores, capitán y banquillo de 9.
 - Cada equipo de la IA juega distinto según sus jugadores (y el estilo de la casa) y prepara el partido según el rival.
@@ -27,6 +39,10 @@ Simulador y gestión de fútbol para el móvil. Funciona sin conexión y todo se
 - **Mercado** en verano y enero: buscar, ofertar (traspaso, sueldo y años con contraofertas), agentes libres, ofertas de la IA por tus jugadores, transferibles, renovaciones, rescisiones, máximo 3 extracomunitarios convocados. La IA ficha durante las ventanas.
 - **Fin de temporada**: ascensos y descensos, evolución de los jugadores (jóvenes hacia su potencial, veteranos a la baja), retiradas, contratos que acaban, canteranos y temporadas sin fin.
 - Copias de la partida (.futsim) para pasarla entre móvil y ordenador.
+
+## Actualizar desde una versión anterior
+
+En tu repositorio, **Add file › Upload files**, arrastra todo lo que hay dentro de esta carpeta y **Commit changes** (se sobrescribe lo que cambia). Los archivos viejos de `docs/assets` pueden quedarse: no se usan. Tu partida no se toca, porque está en el móvil.
 
 ## Publicar en GitHub Pages (una vez)
 
@@ -60,5 +76,7 @@ npm run dev       # servidor local
 ```
 
 Scripts de calibración (`scripts/`): `scripts/run.sh scripts/calib.ts 100` (estadísticas medias, plantillas inventadas), `scripts/run.sh scripts/realcalib.ts archivo.json 190` (con plantillas reales), `scripts/run.sh scripts/aerial.ts` (efecto de la altura), `scripts/season.ts 1` y `scripts/realseason.ts archivo.json Spain 1` (temporadas completas).
+
+El modelo del jugador se genera con `python3 tools/modelo/jugador.py` (necesita numpy, scikit-image y fast-simplification) y los iconos con `tools/iconos.py`. `scripts/duracion.ts` mide lo que dura un partido en pantalla.
 
 Los mandos del motor están arriba de `src/core/engine.ts` (`setCalibration` tiene los valores para plantillas inventadas y reales: `XG_SCALE`, `DEF_PRESSURE`, `ATTR_COMPRESS`, `DAY_FORM`; además `HOME_BOOST`, `RATING_OFFSET`).

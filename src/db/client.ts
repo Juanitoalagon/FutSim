@@ -4,12 +4,20 @@ import type { LoadProgress } from './protocol';
 const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 let nextId = 1;
 const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+let onReleased: (() => void) | null = null;
+export function setReleasedListener(fn: (() => void) | null): void {
+  onReleased = fn;
+}
 let onProgress: ((p: LoadProgress) => void) | null = null;
 
 worker.onmessage = (ev: MessageEvent) => {
   const m = ev.data;
   if (m.event === 'progress') {
     onProgress?.(m.progress);
+    return;
+  }
+  if (m.event === 'released') {
+    onReleased?.();
     return;
   }
   const w = waiting.get(m.id);

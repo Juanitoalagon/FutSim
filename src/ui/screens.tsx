@@ -4,6 +4,7 @@ import { call, setProgressListener } from '../db/client';
 import { ATTR_GROUPS, ATTR_LABEL, POS_NAME, type Pos, attrColor } from '../core/attributes';
 import { ROLE } from '../core/tactics';
 import type { AdvanceResult } from '../core/game';
+import { clearLive, savedLive } from './livegame';
 import type { FixtureView } from '../core/queries';
 import {
   Back, Bar, Confirm, Cupo, Loading, Ovr, PosTag, Rating, Shirt, Table, Tabs, Toast, country, f0, f1, f2, money, notifyChange, pct, posEs, seasonLabel, useData, useSticky, type Nav, type Col,
@@ -37,6 +38,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   };
   const simulate = async () => {
     setBusy('Simulando tu partido…');
+    clearLive();
     const r = await call<{ fixtureId: number | null }>('simulateMine', {});
     notifyChange();
     setBusy(null);
@@ -98,7 +100,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
           )}
           {today ? (
             <div className="row">
-              <button onClick={() => playLive(data.next!.id)} disabled={!!busy}>▶ Jugar en directo</button>
+              <button onClick={() => playLive(data.next!.id)} disabled={!!busy}>{savedLive()?.fixture === data.next.id ? 'Retomar el partido' : 'Jugar en directo'}</button>
               <button className="sec" onClick={simulate} disabled={!!busy}>Simular</button>
               <button className="sec" onClick={() => nav.tab('tactica')}>Táctica</button>
             </div>

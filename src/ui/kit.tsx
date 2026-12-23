@@ -226,7 +226,7 @@ export function Shirt({ kit, size = 26, num }: { kit: Kit; size?: number; num?: 
         {kit.pattern === 'halves' && <rect x="16" y="0" width="16" height="32" fill={kit.shirt2} />}
         <rect x="0" y="26" width="32" height="6" fill={kit.shorts} opacity="0.0" />
       </g>
-      <path d={body} fill="none" stroke="rgba(0,0,0,0.35)" strokeWidth="1" />
+      <path d={body} fill="none" stroke={contrast(kit.shirt) === '#fff' ? 'rgba(255,255,255,0.38)' : 'rgba(0,0,0,0.35)'} strokeWidth="1" />
       {num !== undefined && num !== null && (
         <text x="16" y="21" textAnchor="middle" fontSize="10" fontWeight="800" fill={contrast(kit.shirt)} stroke={kit.shirt} strokeWidth="0.6" paintOrder="stroke">{num}</text>
       )}
@@ -264,4 +264,22 @@ export function Confirm({ text, onYes, onNo, yes = 'Sí', no = 'Cancelar' }: { t
       </div>
     </div>
   );
+}
+
+/** Iconos de línea propios (se ven igual en todos los móviles). */
+const ICONS: Record<string, string> = {
+  home: 'M4 11 12 4l8 7M6 10v10h12V10M10 20v-6h4v6',
+  squad: 'M8.5 11a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4M2.5 20c0-3.6 2.6-6 6-6s6 2.4 6 6M16 11a2.7 2.7 0 1 0-.6-5.3M17 14.3c2.7.4 4.5 2.6 4.5 5.7',
+  board: 'M4 4h16v16H4zM12 4v16M12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5M4 9h3v6H4M20 9h-3v6h3',
+  cup: 'M8 4h8v5a4 4 0 0 1-8 0zM8 6H4.5c0 3 1.5 5 4 5M16 6h3.5c0 3-1.5 5-4 5M12 13v4M8.5 20h7M10 17h4v3h-4z',
+  market: 'M4 8h13l-3-3M20 16H7l3 3',
+  club: 'M12 3 5 5.5V11c0 4.8 3 7.8 7 10 4-2.2 7-5.2 7-10V5.5zM12 8l1.2 2.4 2.6.4-1.9 1.9.5 2.6-2.4-1.3-2.4 1.3.5-2.6-1.9-1.9 2.6-.4z',
+  play: 'M8 5v14l11-7z', pause: 'M8 5v14M16 5v14', swap: 'M7 20V5M3.5 8.5 7 5l3.5 3.5M17 4v15M13.500 15.500 17 19l3.500-3.500',
+  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.800a2.200 2.200 0 1 1 0 4.400 2.200 2.200 0 0 1 0-4.400M9 14.800a2.200 2.200 0 1 1 0 4.400 2.200 2.200 0 0 1 0-4.400',
+  full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  sound: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15 9a4 4 0 0 1 0 6M17.500 6.500a7.500 7.500 0 0 1 0 11', mute: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5',
+  save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6', down: 'M12 4v11M7.500 11 12 15.500 16.500 11M5 20h14', share: 'M12 15V4M8 7.500 12 4l4 3.500M6 11H5v9h14v-9h-1', check: 'M5 12.500 10 17.500 19.500 7',
+};
+export function Icon({ n, size = 22 }: { n: keyof typeof ICONS | string; size?: number }) {
+  return <svg className={`icon i-${n}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={ICONS[n] ?? ''} /></svg>;
 }

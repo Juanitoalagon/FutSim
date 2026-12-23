@@ -1,9 +1,18 @@
-FutSim 1.1.0
+FutSim 1.2.0
 
+SI YA TIENES EL REPOSITORIO (actualizar)
 1. Descomprime el zip.
-2. Crea un repositorio nuevo en GitHub (por ejemplo FutSim) y sube TODO el contenido (incluida la carpeta docs).
-   No subas el archivo de plantillas reales (futsim-plantillas-*.json): es solo para tu móvil.
-3. Settings > Pages > Deploy from a branch > main > /docs > Save.
-4. Abre https://juanitoalagon.github.io/FutSim/ en Chrome del móvil y "Añadir a pantalla de inicio".
+2. En https://github.com/juanitoalagon/FutSim: Add file > Upload files, arrastra TODO lo de dentro (o solo la carpeta docs, que es la app) y Commit changes.
+3. Espera 1-2 minutos y abre https://juanitoalagon.github.io/FutSim/ . Si sale la version vieja, cierra la app y vuelve a abrirla.
+   Abajo de la pantalla Club > Ayuda pone la version. Tu partida sigue en el movil.
 
-Plantillas reales: pantalla de inicio > Con plantillas reales > Elegir archivo (el que genera tools/extraer-fifacm.js; ver README.md).
+SI ES LA PRIMERA VEZ
+1. Crea un repositorio nuevo en GitHub (por ejemplo FutSim) y sube TODO el contenido.
+2. Settings > Pages > Deploy from a branch > main > /docs > Save.
+
+No subas el archivo de plantillas reales (futsim-plantillas-*.json): es solo para tu movil.
+
+INSTALAR EN EL MOVIL
+Abre la direccion en Chrome y pulsa Instalar (en la portada o en Club > Datos).
+En Xiaomi, si no aparece el icono: Ajustes > Aplicaciones > Gestionar aplicaciones > Chrome > Otros permisos >
+Accesos directos en la pantalla de inicio > Permitir. Luego repite.

@@ -1,14 +1,16 @@
 /**
- * Pizarra: formación, once, roles e instrucciones. Al tocar un jugador, cada zona del campo
- * muestra la media que tendría allí y con qué rol rendiría mejor (el «mapa de calor»).
+ * Táctica: formación, once, roles e instrucciones. Al tocar o arrastrar a un jugador, cada zona del
+ * campo muestra la media que tendría allí (el «mapa de calor»).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../db/client';
-import { POS_NAME, type Pos, zonePos } from '../core/attributes';
+import { type Pos, zonePos } from '../core/attributes';
 import {
-  DEFAULT_INSTR, FORMATION_NAMES, ROLE, type Instructions, type SquadPlayer, type Tactic, emptySlots, pickBench, pickLineup, roleRating, rolesFor, slotPos, styleText, zoneMap,
+  DEFAULT_INSTR, FORMATION_NAMES, type Instructions, type SquadPlayer, type Tactic, emptySlots, pickBench, pickLineup, roleRating, rolesFor, slotPos, styleText,
 } from '../core/tactics';
-import { Loading, Toast, Tabs, notifyChange, posEs, useData, Ovr, Cupo, Bar } from './kit';
+import { Loading, Toast, Tabs, notifyChange, posEs, useData, Ovr } from './kit';
+import { type BP, LineupBoard, type Pick } from './pitch';
+import type { Kit } from '../core/clubs';
 import { cupoOf } from '../core/names';
 
 type TPlayer = SquadPlayer & { name: string; shirt: number | null; morale: number; form: number; injury: number; ban: number; age: number; height: number };
@@ -16,6 +18,7 @@ interface Screen {
   tactic: Tactic;
   changes: string[];
   players: TPlayer[];
+  kit: Kit;
 }
 
 export function TacticsScreen({ openPlayer }: { openPlayer: (id: number) => void }) {
@@ -24,14 +27,10 @@ export function TacticsScreen({ openPlayer }: { openPlayer: (id: number) => void
   return <Board initial={data} openPlayer={openPlayer} />;
 }
 
-function zoneColor(v: number) {
-  return v >= 80 ? '#2f9e57' : v >= 74 ? '#6fbf5a' : v >= 68 ? '#c7cf5a' : v >= 62 ? '#e4a654' : v >= 55 ? '#e07c52' : '#b9534a';
-}
-
 function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: number) => void }) {
   const [t, setT] = useState<Tactic>(initial.tactic);
-  const [sel, setSel] = useState<number | null>(null);
-  const [tab, setTab] = useState<'once' | 'ataque' | 'defensa' | 'balon' | 'banquillo'>('once');
+  const [sel, setSel] = useState<Pick | null>(null);
+  const [tab, setTab] = useState<'once' | 'ataque' | 'defensa' | 'balon'>('once');
   const [msg, setMsg] = useState<string | null>(null);
   const players = initial.players;
   const byId = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
@@ -48,9 +47,6 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
     return () => clearTimeout(h);
   }, [t]);
 
-  const selSlot = sel !== null ? t.slots[sel] : null;
-  const selPlayer = selSlot?.pid ? byId.get(selSlot.pid) : undefined;
-  const zones = useMemo(() => (selPlayer ? zoneMap(selPlayer.attrs, selPlayer.positions, selPlayer.foot, selPlayer.weak_foot) : null), [selPlayer]);
   const used = new Set(t.slots.map((s) => s.pid));
   const ext = t.slots.filter((s) => s.pid && cupoOf(byId.get(s.pid)?.nationality ?? 'ES') === 'EXT').length;
 
@@ -102,89 +98,87 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   };
   const setInstr = (o: Partial<Instructions>) => setT({ ...t, instr: { ...t.instr, ...o } });
 
+  const bp = useMemo(() => new Map<number, BP>(players.map((p) => [p.id, { ...p, tag: p.injury > 0 ? '🚑' : p.ban > 0 ? '⛔' : undefined }])), [players]);
+  const rest = players.filter((p) => !used.has(p.id) && !t.bench.includes(p.id)).sort((x, y) => Number(y.available) - Number(x.available) || y.ovr - x.ovr).map((p) => p.id);
+  const bench = t.bench.filter((id) => byId.has(id) && !used.has(id));
+  const selIdx = sel && 'slot' in sel ? sel.slot : null;
+  const selP = sel ? byId.get('pid' in sel ? sel.pid : t.slots[sel.slot]?.pid ?? -1) : undefined;
+  const selPos = selIdx !== null ? slotPos(t.slots[selIdx]!) : null;
+  const put = (slot: number, pid: number) => {
+    const p = byId.get(pid);
+    if (!p?.available) return setMsg(p?.injury ? `${p.short} está lesionado.` : `${p?.short ?? 'Ese jugador'} está sancionado.`);
+    assign(slot, pid);
+  };
+
   return (
-    <div>
-      <div className="row tight">
-        <select value={FORMATION_NAMES.includes(t.formation) ? t.formation : ''} onChange={(e) => setFormation(e.target.value)}>
-          {!FORMATION_NAMES.includes(t.formation) && <option value="">{t.formation}</option>}
-          {FORMATION_NAMES.map((f) => <option key={f}>{f}</option>)}
-        </select>
-        <span className="muted small">Media del once</span> <Ovr v={teamRating} />
-        <span className={`small ${ext > 3 ? 'bad' : 'muted'}`}>EXT {ext}/3</span>
+    <div className="tactic">
+      <div className="tbar">
+        <div className="fchips">
+          {(FORMATION_NAMES.includes(t.formation) ? FORMATION_NAMES : [t.formation, ...FORMATION_NAMES]).map((f) => (
+            <button key={f} className={f === t.formation ? 'on' : ''} onClick={() => f !== t.formation && setFormation(f)}>{f}</button>
+          ))}
+        </div>
       </div>
-      <div className="row tight">
-        <button className="sec small-btn" onClick={suggest}>🧑‍💼 Mejor once</button>
-        <button className="sec small-btn" onClick={suggestAll}>🧑‍💼 Propuesta completa</button>
-      </div>
-      {initial.changes.length > 0 && <p className="small warn">{initial.changes.join('; ')}.</p>}
-      <p className="small muted">{styleText(t.instr, t.formation)}</p>
-
-      <div className="tboard">
-        <svg viewBox="0 0 100 132" className="tpitch">
-          <rect x="0" y="0" width="100" height="132" fill="#2e7a36" rx="2" />
-          {[0, 1, 2, 3, 4, 5].map((k) => <rect key={k} x="0" y={k * 22} width="100" height="11" fill="#337f3b" />)}
-          <rect x="2" y="2" width="96" height="128" fill="none" stroke="#fff" strokeOpacity="0.55" strokeWidth="0.5" />
-          <line x1="2" y1="66" x2="98" y2="66" stroke="#fff" strokeOpacity="0.55" strokeWidth="0.5" />
-          <circle cx="50" cy="66" r="9" fill="none" stroke="#fff" strokeOpacity="0.55" strokeWidth="0.5" />
-          <rect x="25" y="108" width="50" height="22" fill="none" stroke="#fff" strokeOpacity="0.55" strokeWidth="0.5" />
-          <rect x="25" y="2" width="50" height="22" fill="none" stroke="#fff" strokeOpacity="0.55" strokeWidth="0.5" />
-          {/* zonas: con un jugador elegido, su media en cada sitio */}
-          {[0, 1, 2, 3, 4, 5].map((row) =>
-            [0, 1, 2, 3, 4].map((col) => {
-              const pos = zonePos(row, col);
-              if (!pos) return null;
-              const { x, y } = zxy(row, col);
-              const z = zones?.find((q) => q.row === row && q.col === col);
-              const occupied = t.slots.some((s) => s.row === row && s.col === col);
-              return (
-                <g key={`${row}-${col}`} onClick={() => sel !== null && !occupied && moveSlot(sel, row, col)} className={sel !== null && !occupied ? 'tap' : ''}>
-                  <rect x={x - 9.5} y={y - 9} width="19" height="18" rx="2" fill={z ? zoneColor(z.best) : 'rgba(255,255,255,0.04)'} fillOpacity={z ? 0.85 : 1} stroke="rgba(0,0,0,0.25)" strokeWidth="0.3" />
-                  {z && !occupied && (
-                    <>
-                      <text x={x} y={y + 1} fontSize="6" fontWeight="800" textAnchor="middle" fill="#111">{Math.round(z.best)}</text>
-                      <text x={x} y={y + 6.2} fontSize="2.9" textAnchor="middle" fill="#111">{ROLE[z.roles[0]!.key]!.short}</text>
-                      <text x={x} y={y - 4.5} fontSize="2.8" textAnchor="middle" fill="#111" opacity="0.7">{posEs(pos)}</text>
-                    </>
-                  )}
-                  {!z && !occupied && <text x={x} y={y + 1.5} fontSize="3" textAnchor="middle" fill="#fff" opacity="0.35">{posEs(pos)}</text>}
-                </g>
-              );
-            }),
-          )}
-          {t.slots.map((s, i) => {
-            const { x, y } = zxy(s.row, s.col);
-            const p = s.pid ? byId.get(s.pid) : undefined;
-            const v = p ? ratingIn(p, i) : 0;
-            const z = zones?.find((q) => q.row === s.row && q.col === s.col);
-            return (
-              <g key={i} className="tap" onClick={() => {
-                if (sel === null) return setSel(i);
-                if (sel === i) return setSel(null);
-                // intercambiar jugadores entre dos huecos
-                const a = t.slots[sel]!.pid, b = s.pid;
-                const slots = t.slots.map((q) => ({ ...q }));
-                slots[sel]!.pid = b;
-                slots[i]!.pid = a;
-                setT({ ...t, slots });
-                setSel(null);
-              }}>
-                <circle cx={x} cy={y - 1} r="7" fill={sel === i ? '#ffd54a' : p ? '#f4f4f4' : '#888'} stroke="#111" strokeWidth="0.5" />
-                <text x={x} y={y + 1.2} fontSize="5.2" fontWeight="800" textAnchor="middle" fill="#111">{p ? Math.round(v) : '?'}</text>
-                <text x={x} y={y - 4.2} fontSize="2.6" textAnchor="middle" fill="#111">{ROLE[s.role]?.short}</text>
-                <text x={x} y={y + 9.5} fontSize="3.4" fontWeight="700" textAnchor="middle" fill="#fff" stroke="#000" strokeWidth="0.25" paintOrder="stroke">{p ? p.short.split(' ').slice(-1)[0] : 'vacío'}</text>
-                {z && sel !== i && <text x={x + 7} y={y - 5} fontSize="3.4" fontWeight="800" fill="#111">{Math.round(z.best)}</text>}
-                {p && (p.condition < 75 || p.injury > 0 || p.ban > 0) && <text x={x - 8} y={y - 5} fontSize="4">{p.injury > 0 ? '🚑' : p.ban > 0 ? '⛔' : '🔋'}</text>}
-              </g>
-            );
-          })}
-        </svg>
-        <p className="small muted">{sel === null ? 'Toca un jugador para ver dónde rinde (número = su media en esa zona con el mejor rol). Luego toca otra zona para moverlo o a otro jugador para intercambiarlos.' : 'Zonas coloreadas: verde rinde, rojo no. Toca una zona libre para mover el hueco.'}</p>
-      </div>
-
-      {selSlot && <SlotPanel t={t} idx={sel!} players={players} used={used} onRole={(r) => setT({ ...t, slots: t.slots.map((s, i) => (i === sel ? { ...s, role: r } : s)) })} onAssign={(pid) => assign(sel!, pid)} openPlayer={openPlayer} />}
-
-      <Tabs value={tab} onChange={setTab} small options={[['once', 'Plantilla'], ['ataque', 'Ataque'], ['defensa', 'Defensa'], ['balon', 'Balón parado'], ['banquillo', 'Banquillo']]} />
-      {tab === 'once' && <SquadFit t={t} players={players} openPlayer={openPlayer} />}
+      <Tabs value={tab} onChange={setTab} small options={[['once', 'Once'], ['ataque', 'Ataque'], ['defensa', 'Defensa'], ['balon', 'Balón parado']]} />
+      {initial.changes.length > 0 && tab === 'once' && <p className="small warn">{initial.changes.join('; ')}.</p>}
+      {tab === 'once' && (
+        <>
+          <div className="tinfo">
+            <span>Media <Ovr v={teamRating} /></span>
+            <span className={ext > 3 ? 'bad' : 'muted'}>Extracom. {ext}/3</span>
+            <button className="sec small-btn" onClick={suggest}>Mejor once</button>
+            <button className="sec small-btn" onClick={suggestAll}>Propuesta completa</button>
+          </div>
+          <LineupBoard
+            slots={t.slots} players={bp} bench={bench} rest={rest} kit={initial.kit} sel={sel} setSel={setSel}
+            onMove={(i, row, col) => moveSlot(i, row, col)}
+            onSwap={(i, j) => {
+              if ((t.slots[i]!.row === 0) !== (t.slots[j]!.row === 0)) return setMsg('El portero solo puede ir en la portería.');
+              const slots = t.slots.map((q) => ({ ...q }));
+              [slots[i]!.pid, slots[j]!.pid] = [slots[j]!.pid, slots[i]!.pid];
+              setT({ ...t, slots });
+            }}
+            onPut={put}
+            onBench={(b, r) => {
+              const p = byId.get(r);
+              if (!p?.available) return setMsg('No está disponible para este partido.');
+              setT({ ...t, bench: t.bench.map((x) => (x === b ? r : x)) });
+            }}
+            panel={sel && selP ? (
+              <div className="selbar">
+                <div className="sbh">
+                  <b>{selP.short}</b>
+                  <span className="muted small">{selP.positions.map(posEs).join(' · ')} · {selP.age} años · {selP.height} cm</span>
+                  <button className="linkbtn" onClick={() => openPlayer(selP.id)}>Ver ficha</button>
+                  <button className="xbtn" aria-label="Cerrar" onClick={() => setSel(null)}>✕</button>
+                </div>
+                {selPos && selIdx !== null ? (
+                  <>
+                    <div className="rolescroll">
+                      {rolesFor(selPos).map((r) => {
+                        const v = roleRating(selP.attrs, selP.positions, selPos, r.key, selP.foot, selP.weak_foot);
+                        return (
+                          <button key={r.key} className={t.slots[selIdx]!.role === r.key ? 'on' : ''} onClick={() => setT({ ...t, slots: t.slots.map((q, i) => (i === selIdx ? { ...q, role: r.key } : q)) })}>
+                            <Ovr v={v} /> <b>{r.name}</b><small>{r.desc}</small>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="small muted">Arrástralo o toca dónde va: una zona, un compañero o alguien de abajo. Los números son su media en cada sitio.</p>
+                  </>
+                ) : (
+                  <p className="small muted">Toca a quién sustituye. Los números del campo son lo que rendiría en cada sitio.{bench.includes(selP.id) || t.bench.length >= 9 ? '' : ' '}
+                    {!bench.includes(selP.id) && selP.available && t.bench.length < 9 && <button className="linkbtn" onClick={() => { setT({ ...t, bench: [...t.bench, selP.id] }); setSel(null); }}>Convocar</button>}
+                    {bench.includes(selP.id) && <button className="linkbtn" onClick={() => { setT({ ...t, bench: t.bench.filter((x) => x !== selP.id) }); setSel(null); }}>Quitar de la convocatoria</button>}
+                  </p>
+                )}
+              </div>
+            ) : <p className="lhint">Arrastra a un jugador para moverlo o tócalo para ver dónde rinde.</p>}
+          />
+          <button className="sec small-btn" onClick={() => setT({ ...t, bench: pickBench(t.slots, players) })}>Banquillo automático</button>
+          <p className="small muted">{styleText(t.instr, t.formation)}</p>
+        </>
+      )}
       {tab === 'ataque' && (
         <section>
           <Slider label="Mentalidad" v={(t.instr.mentality - 1) * 25} lo="Muy defensiva" hi="Muy ofensiva" onChange={(v) => setInstr({ mentality: Math.round(v / 25) + 1 })} help="Cuántos jugadores se suman al ataque y lo alto que juega el bloque." />
@@ -235,50 +229,19 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
           </div>
         </section>
       )}
-      {tab === 'banquillo' && (
-        <section>
-          <p className="small muted">Hasta 9 suplentes (5 cambios por partido). Toca para quitar o añadir.</p>
-          <div className="lineup">
-            {t.bench.map((id) => byId.get(id)).filter((p): p is TPlayer => !!p).map((p) => (
-              <div key={p.id} className="lrow tap" onClick={() => setT({ ...t, bench: t.bench.filter((b) => b !== p.id) })}>
-                <span className="pp">{posEs(p.positions[0]!)}</span>
-                <span className="nm">{p.short}</span>
-                <Ovr v={p.ovr} />
-                <span className="small bad">quitar</span>
-              </div>
-            ))}
-          </div>
-          <h3>Fuera de la convocatoria</h3>
-          <div className="lineup">
-            {players.filter((p) => !used.has(p.id) && !t.bench.includes(p.id)).sort((a, b) => b.ovr - a.ovr).map((p) => (
-              <div key={p.id} className={`lrow tap ${p.available ? '' : 'off'}`} onClick={() => p.available && t.bench.length < 9 && setT({ ...t, bench: [...t.bench, p.id] })}>
-                <span className="pp">{posEs(p.positions[0]!)}</span>
-                <span className="nm">{p.short}{p.injury > 0 ? ' 🚑' : p.ban > 0 ? ' ⛔' : ''}</span>
-                <Ovr v={p.ovr} />
-                <span className="small good">{p.available && t.bench.length < 9 ? 'añadir' : ''}</span>
-              </div>
-            ))}
-          </div>
-          <button className="sec small-btn" onClick={() => setT({ ...t, bench: pickBench(t.slots, players) })}>Banquillo automático</button>
-        </section>
-      )}
       <Toast text={msg} />
     </div>
   );
 }
 
-function zxy(row: number, col: number) {
-  return { x: 12 + col * 19, y: 121 - row * 21.5 };
-}
-
-function guessFormation(slots: Tactic['slots']): string {
+export function guessFormation(slots: Tactic['slots']): string {
   const def = slots.filter((s) => s.row === 1 || (s.row === 2 && (s.col === 0 || s.col === 4) && slots.filter((q) => q.row === 1).length === 3)).length;
   const fw = slots.filter((s) => s.row === 5).length;
   const mid = 10 - def - fw;
   return `${def}-${mid}-${fw}`;
 }
 
-function Slider({ label, v, lo, hi, onChange, help }: { label: string; v: number; lo: string; hi: string; onChange: (v: number) => void; help?: string }) {
+export function Slider({ label, v, lo, hi, onChange, help }: { label: string; v: number; lo: string; hi: string; onChange: (v: number) => void; help?: string }) {
   return (
     <div className="tend">
       <div className="tl"><span>{label}</span><span className="muted small">{v < 35 ? lo : v > 65 ? hi : 'Normal'}</span></div>
@@ -286,70 +249,5 @@ function Slider({ label, v, lo, hi, onChange, help }: { label: string; v: number
       <div className="small muted" style={{ display: 'flex', justifyContent: 'space-between' }}><span>{lo}</span><span>{hi}</span></div>
       {help && <div className="small muted">{help}</div>}
     </div>
-  );
-}
-
-function SlotPanel({ t, idx, players, used, onRole, onAssign, openPlayer }: { t: Tactic; idx: number; players: TPlayer[]; used: Set<number | null>; onRole: (r: string) => void; onAssign: (pid: number) => void; openPlayer: (id: number) => void }) {
-  const s = t.slots[idx]!;
-  const pos = slotPos(s);
-  const cur = s.pid ? players.find((p) => p.id === s.pid) : undefined;
-  const roles = rolesFor(pos);
-  const cands = players
-    .filter((p) => (pos === 'GK') === (p.positions[0] === 'GK') || p.positions.includes(pos))
-    .map((p) => ({ p, v: roleRating(p.attrs, p.positions, pos, s.role, p.foot, p.weak_foot) }))
-    .sort((a, b) => b.v - a.v)
-    .slice(0, 12);
-  return (
-    <section className="slotpanel">
-      <h3>{POS_NAME[pos]} ({posEs(pos)})</h3>
-      <div className="roles">
-        {roles.map((r) => {
-          const v = cur ? roleRating(cur.attrs, cur.positions, pos, r.key, cur.foot, cur.weak_foot) : null;
-          return (
-            <button key={r.key} className={`rolebtn ${s.role === r.key ? 'on' : ''}`} onClick={() => onRole(r.key)}>
-              <b>{r.name}</b>
-              {v !== null && <span className="rv">{Math.round(v)}</span>}
-              <small>{r.desc}</small>
-            </button>
-          );
-        })}
-      </div>
-      {cur && <button className="sec small-btn" onClick={() => openPlayer(cur.id)}>Ver ficha de {cur.short}</button>}
-      <h4>Quién rinde mejor aquí ({ROLE[s.role]?.name})</h4>
-      <div className="lineup">
-        {cands.map(({ p, v }) => (
-          <div key={p.id} className={`lrow tap ${p.id === s.pid ? 'sel' : ''} ${p.available ? '' : 'off'}`} onClick={() => p.available && onAssign(p.id)}>
-            <span className="pp">{posEs(p.positions[0]!)}</span>
-            <span className="nm">{p.short}{used.has(p.id) && p.id !== s.pid ? ' ·en el once' : ''}{p.injury > 0 ? ' 🚑' : p.ban > 0 ? ' ⛔' : ''}</span>
-            <Cupo c={cupoOf(p.nationality)} />
-            <span className="en"><Bar v={p.condition} /></span>
-            <b className="rv">{Math.round(v)}</b>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function SquadFit({ t, players, openPlayer }: { t: Tactic; players: TPlayer[]; openPlayer: (id: number) => void }) {
-  const inXi = new Map(t.slots.map((s, i) => [s.pid, i]));
-  return (
-    <section>
-      <div className="lineup">
-        {[...players].sort((a, b) => (inXi.has(a.id) ? 0 : t.bench.includes(a.id) ? 1 : 2) - (inXi.has(b.id) ? 0 : t.bench.includes(b.id) ? 1 : 2) || b.ovr - a.ovr).map((p) => {
-          const si = inXi.get(p.id);
-          return (
-            <div key={p.id} className={`lrow tap ${p.available ? '' : 'off'}`} onClick={() => openPlayer(p.id)}>
-              <span className="num">{p.shirt ?? ''}</span>
-              <span className="pp">{posEs(p.positions[0]!)}</span>
-              <span className="nm">{p.short}{p.injury > 0 ? ` 🚑${p.injury}d` : p.ban > 0 ? ' ⛔' : ''}</span>
-              <span className="small muted">{si !== undefined ? `Titular (${posEs(slotPos(t.slots[si]!))})` : t.bench.includes(p.id) ? 'Banquillo' : ''}</span>
-              <span className="en"><Bar v={p.condition} /></span>
-              <Ovr v={p.ovr} />
-            </div>
-          );
-        })}
-      </div>
-    </section>
   );
 }

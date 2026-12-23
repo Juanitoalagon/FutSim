@@ -1,13 +1,15 @@
 /** Aplicación: arranque, partida nueva, elección de club y navegación. */
 import { useCallback, useEffect, useState } from 'react';
-import { call } from '../db/client';
+import { call, setReleasedListener } from '../db/client';
+import { InstallCard } from './install';
+import { clearLive, savedLive } from './livegame';
 import type { Status } from '../db/protocol';
 import { APP_VERSION } from '../core/schema';
 import type { ImportSummary } from '../core/importer';
 import { LiveScreen } from './live';
 import { TacticsScreen } from './tactics';
 import { ClubScreen, CompetitionScreen, HomeScreen, MarketScreen, MatchScreen, PlayerScreen, SquadScreen } from './screens';
-import { Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, useData, usePersist, useSticky, type Nav } from './kit';
+import { Icon, Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, useData, usePersist, useSticky, type Nav } from './kit';
 import type { Kit } from '../core/clubs';
 
 type TabKey = 'inicio' | 'equipo' | 'tactica' | 'competicion' | 'mercado' | 'club';
@@ -24,7 +26,27 @@ export function App() {
     call<Status>('init').then(setStatus).catch((e: Error) => setErr(e.message));
   }, []);
   useEffect(refresh, [refresh]);
-  if (!status) return <main><Loading error={err} /></main>;
+  const [taken, setTaken] = useState(false);
+  useEffect(() => { setReleasedListener(() => setTaken(true)); return () => setReleasedListener(null); }, []);
+  if (taken) {
+    return (
+      <main className="resume">
+        <h1>La partida está abierta en otra pestaña</h1>
+        <p className="muted">Para no estropear el guardado, solo puede usarse en una a la vez.</p>
+        <button onClick={() => { call<Status>('takeOver').then((s) => { setStatus(s); setTaken(false); notifyChange(); }).catch((e: Error) => setErr(e.message)); }}>Usarla aquí</button>
+        {err && <p className="bad small">{err}</p>}
+      </main>
+    );
+  }
+  if (!status) {
+    return err ? (
+      <main className="resume">
+        <h1>No se ha podido abrir la partida</h1>
+        <p>{err}</p>
+        <button onClick={() => { setErr(null); refresh(); }}>Volver a intentarlo</button>
+      </main>
+    ) : <main><Loading /></main>;
+  }
   if (!status.universe) return <main><NewGame onDone={refresh} /></main>;
   if (!status.universe.user_club_id) return <main><ChooseClub onDone={refresh} /></main>;
   return <Game status={status} refresh={refresh} />;
@@ -62,7 +84,7 @@ function NewGame({ onDone }: { onDone: () => void }) {
   const sel = sum?.countries.find((c) => c.country === country);
   return (
     <div className="welcome">
-      <h1>⚽ FutSim</h1>
+      <h1>FutSim</h1>
       <p>Simulador y gestión de fútbol. Todo se guarda en tu dispositivo y funciona sin conexión.</p>
       <section className="card">
         <h3>Con plantillas reales</h3>
@@ -105,6 +127,8 @@ function NewGame({ onDone }: { onDone: () => void }) {
       </section>
       {busy && <p className="small">{busy}</p>}
       {err && <p className="bad small">{err}</p>}
+      <InstallCard compact />
+      <SlotsBox onDone={onDone} onlyLoad />
       <ImportSaveButton onDone={onDone} />
       <p className="small muted">Versión {APP_VERSION}</p>
     </div>
@@ -149,6 +173,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
   const [live, setLive] = useState<number | null>(null);
   const clubId = status.universe!.user_club_id!;
   const { data: home } = useData<{ club: { comp: number } }>('home', {}, []);
+  useEffect(() => { if (savedLive() && home && !(home as unknown as { next?: { id: number } }).next) clearLive(); }, [home]);
   const nav: Nav = {
     player: (id) => setStack((s) => [...s, { kind: 'player', id }]),
     match: (id) => setStack((s) => [...s, { kind: 'match', id }]),
@@ -187,9 +212,9 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
         )}
       </main>
       <nav className="bottom">
-        {([['inicio', '🏠', 'Inicio'], ['equipo', '👥', 'Plantilla'], ['tactica', '📋', 'Táctica'], ['competicion', '🏆', 'Competición'], ['mercado', '💼', 'Mercado'], ['club', '🏟', 'Club']] as [TabKey, string, string][]).map(([k, ic, l]) => (
+        {([['inicio', 'home', 'Inicio'], ['equipo', 'squad', 'Plantilla'], ['tactica', 'board', 'Táctica'], ['competicion', 'cup', 'Competición'], ['mercado', 'market', 'Mercado'], ['club', 'club', 'Club']] as [TabKey, string, string][]).map(([k, ic, l]) => (
           <button key={k} className={tab === k && !top ? 'on' : ''} onClick={() => nav.tab(k)}>
-            <span className="ic">{ic}</span>
+            <span className="ic"><Icon n={ic} size={24} /></span>
             {l}
           </button>
         ))}
@@ -336,6 +361,9 @@ function DataScreen({ status, refresh }: { status: Status; refresh: () => void }
   }
   return (
     <div>
+      <SaveCard sizeBytes={status.sizeBytes} />
+      <SlotsBox onDone={() => { notifyChange(); refresh(); }} />
+      <InstallCard />
       <section>
         <h3>Plantillas reales</h3>
         {realSource ? <p className="small good">Partida creada con plantillas reales ({realSource}). Para cambiar de datos, empieza una partida nueva con otro archivo.</p> : real ? <p className="small good">Importadas el {new Date(real.at).toLocaleDateString('es-ES')}: {real.players} jugadores de {real.clubs} clubes.</p> : <p className="small muted">Ahora mismo las plantillas son inventadas. Lo mejor es empezar una partida real con el archivo de plantillas (pantalla de inicio); aquí puedes además cargar un CSV o el JSON antiguo de FIFA Index sobre esta partida.</p>}
@@ -379,26 +407,23 @@ function DataScreen({ status, refresh }: { status: Status; refresh: () => void }
         )}
       </section>
       <section>
-        <h3>Copia de la partida</h3>
-        <p className="small muted">{seasonLabel(u.season)} · {(status.sizeBytes / 1e6).toFixed(1)} MB{status.lastExport ? ` · última copia ${new Date(status.lastExport).toLocaleDateString('es-ES')}` : ''}</p>
+        <h3>Pasarla a otro sitio</h3>
+        <p className="small muted">La partida vive en este navegador, no en GitHub: la web de GitHub solo sirve la app y no puede recibir archivos. Para llevarla al ordenador (o tener una copia fuera del móvil), exporta el archivo y ábrelo allí.{status.lastExport ? ` Última copia: ${new Date(status.lastExport).toLocaleDateString('es-ES')}.` : ''}</p>
         <div className="row">
           <button onClick={async () => {
-            const r = await call<{ bytes: Uint8Array; name: string }>('exportSave', {});
-            const blob = new Blob([r.bytes as unknown as BlobPart], { type: 'application/zip' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = r.name;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-          }}>Exportar (.futsim)</button>
+            try {
+              const r = await call<{ bytes: Uint8Array; name: string }>('exportSave', {});
+              setMsg(await shareOrDownload(r.bytes, r.name));
+            } catch (e) { setMsg((e as Error).message); }
+          }}>Exportar o compartir</button>
           <ImportSaveButton onDone={refresh} />
         </div>
-        <p className="small muted">Guárdala en Google Drive para pasarla entre el móvil y el ordenador.</p>
       </section>
       <section className="card danger">
         <h3>Empezar de cero</h3>
         <button className="dangerBtn" onClick={async () => {
           if (!confirm('¿Borrar la partida actual? Exporta antes una copia si quieres conservarla.')) return;
+          clearLive();
           await call('wipe', {});
           notifyChange();
           refresh();
@@ -409,13 +434,85 @@ function DataScreen({ status, refresh }: { status: Status; refresh: () => void }
   );
 }
 
+async function shareOrDownload(bytes: Uint8Array, name: string): Promise<string> {
+  const file = new File([bytes as unknown as BlobPart], name, { type: 'application/octet-stream' });
+  const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent) && nav.canShare?.({ files: [file] })) {
+    try {
+      await nav.share({ files: [file], title: name });
+      return 'Copia compartida.';
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return 'Cancelado.';
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 20000);
+  return 'Copia descargada: está en Descargas.';
+}
+
+type Storage = { mode: 'opfs' | 'idb'; saved: number; error: string | null; persisted: boolean; usage: number | null; quota: number | null };
+function SaveCard({ sizeBytes }: { sizeBytes: number }) {
+  const { data } = useData<Storage>('storage', {}, []);
+  if (!data) return null;
+  const bad = !!data.error;
+  return (
+    <section className={`savecard ${bad ? 'warnb' : ''}`}>
+      <Icon n={bad ? 'save' : 'check'} size={30} />
+      <div>
+        <b>{bad ? 'No se está pudiendo guardar' : 'Guardada en este dispositivo'}</b>
+        <div className="small muted">{bad ? data.error : <>Se guarda sola a cada paso, también a mitad de partido. Ocupa {(sizeBytes / 1e6).toFixed(1)} MB.{data.persisted ? '' : ' Instala la app para que el móvil no la borre si se queda sin espacio.'}</>}</div>
+      </div>
+    </section>
+  );
+}
+
+type SlotV = { id: string; name: string; at: number; auto: boolean; size: number };
+function SlotsBox({ onDone, onlyLoad }: { onDone: () => void; onlyLoad?: boolean }) {
+  const [list, setList] = useState<SlotV[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => { call<SlotV[]>('slots').then(setList).catch(() => setList([])); }, []);
+  if (!list || (onlyLoad && !list.length)) return null;
+  return (
+    <section>
+      <h3>Copias en este dispositivo</h3>
+      {!onlyLoad && <p className="small muted">Guarda un punto al que volver. Después de cada partido se hace una sola (quedan las 3 últimas).</p>}
+      {!onlyLoad && <button disabled={busy} onClick={async () => {
+        setBusy(true);
+        try { setList(await call<SlotV[]>('saveSlot', {})); setMsg('Copia guardada.'); } catch (e) { setMsg((e as Error).message); }
+        setBusy(false);
+      }}>{busy ? 'Guardando…' : 'Guardar copia ahora'}</button>}
+      <ul className="slotlist">
+        {list.map((s) => (
+          <li key={s.id}>
+            <span>{s.name}<small>{new Date(s.at).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}{s.auto ? ' · automática' : ''} · {(s.size / 1e6).toFixed(1)} MB</small></span>
+            <button className="sec small-btn" onClick={async () => {
+              if (!onlyLoad && !confirm('¿Volver a esta copia? Lo que hayas jugado después se pierde.')) return;
+              try { await call('loadSlot', { id: s.id }); clearLive(); notifyChange(); onDone(); setMsg('Partida cargada.'); } catch (e) { setMsg((e as Error).message); }
+            }}>Cargar</button>
+            {!onlyLoad && <button className="xbtn" aria-label="Borrar copia" onClick={async () => { if (confirm('¿Borrar esta copia?')) setList(await call<SlotV[]>('deleteSlot', { id: s.id })); }}>✕</button>}
+          </li>
+        ))}
+      </ul>
+      <Toast text={msg} />
+    </section>
+  );
+}
+
 function Help() {
   return (
     <section className="help small">
+      <p className="muted">Versión {APP_VERSION}</p>
       <h3>Cómo se juega</h3>
       <p><b>Inicio › Continuar</b> avanza el calendario hasta tu siguiente partido. Ese día eliges <b>Jugar en directo</b> o <b>Simular</b>.</p>
-      <p><b>Directo</b>: x1 a x16, o <b>Resumen</b>, que va rápido y frena solo en lo importante (ocasiones, contras, balón parado). «Frenar en lo clave» hace lo mismo con cualquier velocidad. Cámaras: TV (lateral), Detrás (sigue el ataque de tu equipo) y Todo (campo entero). Toca el campo para pausar.</p>
-      <p><b>Táctica</b>: toca a un jugador y cada zona del campo muestra su media allí con el rol en el que más rinde. No es lo mismo un lateral defensivo (puede cerrar de central) que uno ofensivo (casi extremo): cada rol tiene su media y cambia cómo se mueve en el partido.</p>
+      <p><b>Directo</b>: ves las jugadas que importan a velocidad natural y, entre una y otra, corre el reloj. A x1 el partido dura unos 5 minutos (se cambia en el engranaje: 3, 5, 10, 15 o el partido entero en tiempo real); x2, x4 y x8 enseñan menos jugadas y acaban antes. Los goles se ven siempre. Toca el campo para pausar. Si sales a medias, se guarda y puedes retomarlo.</p>
+      <p><b>Cambios</b>: arriba el once, debajo el banquillo y al final los no convocados. Toca o arrastra a un suplente sobre quien sale. Puedes preparar varios y hacerlos a la vez.</p>
+      <p><b>Táctica</b>: arrastra a los jugadores para cambiarlos de sitio. Al tocar a uno, cada zona del campo muestra su media allí con el rol en el que más rinde. No es lo mismo un lateral defensivo (puede cerrar de central) que uno ofensivo (casi extremo): cada rol tiene su media y cambia cómo se mueve en el partido.</p>
       <p><b>Mercado</b>: verano (hasta el 1 de septiembre) y enero. Las ofertas por tus jugadores llegan a Mercado › Ofertas. Máximo 3 extracomunitarios convocados.</p>
       <p><b>Temporada</b>: en la partida ficticia, LaLiga (38 jornadas), Segunda (42 + play-off) y Copa del Rey; bajan 3 de Primera y 4 de Segunda. En la partida real se juega el país que elijas (1.ª, 2.ª si está en los datos y su copa) con ascensos y descensos parecidos a los reales; el resto de ligas del mundo se simulan en rápido y sus jugadores se pueden fichar.</p>
         <p><b>Altura y juego aéreo</b>: los duelos por arriba los decide sobre todo el alcance (altura + salto) y luego el cabezazo y la fuerza. Si tienes un delantero alto y bueno de cabeza, tu entrenador pedirá más centros y los extremos le buscarán.</p>
