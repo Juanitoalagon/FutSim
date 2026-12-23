@@ -4,7 +4,7 @@ import { ATTR_KEYS } from './attributes';
  * Esquema de la base de datos y migraciones numeradas.
  * Regla: nunca se edita una migración ya publicada; se añade otra al final.
  */
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.4.1';
 export const FORMAT_VERSION = 1;
 export const ENGINE_VERSION = '1.4';
 
