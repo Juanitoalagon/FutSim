@@ -20,7 +20,10 @@ export default defineConfig({
         navigateFallback: 'index.html',
       },
       manifest: {
-        id: './',
+        // sin «id»: «./» se resuelve contra la raíz del dominio (juanitoalagon.github.io/), que comparten todos los juegos.
+        // Así cada uno se identifica por su propia dirección (/FutSim/).
+        related_applications: [{ platform: 'webapp', url: 'https://juanitoalagon.github.io/FutSim/manifest.webmanifest' }],
+        prefer_related_applications: false,
         name: 'FutSim',
         short_name: 'FutSim',
         description: 'Simulador y gestión de fútbol. Todo se guarda en tu dispositivo.',
