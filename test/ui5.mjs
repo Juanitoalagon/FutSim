@@ -85,7 +85,8 @@ await page.locator('[aria-label="Ajustes del partido"]').tap();
 await page.waitForTimeout(300);
 await shot('67-ajustes');
 await page.locator('[aria-label="Ajustes del partido"]').tap();
-// recargar a mitad: tiene que poder retomarse
+// recargar a mitad: tiene que poder retomarse (la espera deja que el historial se asiente al cerrar los ajustes)
+await page.waitForTimeout(500);
 const live1 = await page.evaluate(() => JSON.parse(localStorage.getItem('fm.live')));
 await page.reload({ waitUntil: 'networkidle' });
 await page.getByText('Retomar el partido').waitFor({ timeout: 60000 });

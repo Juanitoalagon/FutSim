@@ -1,0 +1,130 @@
+// Prueba de interfaz 1.3: Europa, cesiones, botón de volver, hilos de simulación, once ideal y fin de temporada.
+import { chromium } from 'playwright';
+import fs from 'fs';
+const FILE = process.argv[2];
+const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: Number(process.env.DPR ?? 1), isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+// aquí hay dos núcleos: se finge un móvil de ocho para probar el reparto entre hilos
+await ctx.route(/worker-.*\.js$/, async (r) => { const x = await r.fetch(); const t = (await x.text()).replaceAll('navigator.hardwareConcurrency', '8'); await r.fulfill({ response: x, body: t }); });
+const page = await ctx.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+let hilos = 0;
+page.on('worker', (w) => { if (/simworker/.test(w.url())) hilos++; });
+page.on('request', (r) => { if (/simworker/.test(r.url())) hilos++; });
+fs.mkdirSync('shots', { recursive: true });
+const shot = (n) => page.screenshot({ path: `shots/${n}.jpg`, type: 'jpeg', quality: 85 });
+const nav = (t) => page.locator('nav.bottom button').filter({ hasText: t }).click();
+const ok = (n, v) => console.log(`${n}:`, v ? 'ok' : 'MAL');
+await page.goto('http://localhost:4173/', { waitUntil: 'networkidle' });
+await page.locator('input[type=file][accept*="json"]').first().setInputFiles(FILE);
+await page.getByText(/Nueva partida real en/).click();
+await page.getByText('Elige tu club').waitFor({ timeout: 120000 });
+await page.locator('.clubbtn').filter({ hasText: 'Barcelona' }).first().click();
+await page.getByText(/Dirigir al/).click();
+await page.getByText('Próximo partido').waitFor({ timeout: 60000 });
+await shot('80-inicio');
+await nav('Competición');
+await page.getByText('Europa', { exact: true }).click();
+await page.locator('table tbody tr').nth(30).waitFor();
+await page.waitForTimeout(400);
+await shot('81-europa');
+ok('36 equipos', (await page.locator('table tbody tr').count()) === 36);
+await page.getByRole('tab', { name: 'Jornadas' }).click();
+await page.waitForTimeout(500);
+await shot('82-europa-jornada');
+// volver: ficha → lista (con su altura) → inicio
+await nav('Plantilla');
+await page.locator('table tbody tr').nth(20).waitFor();
+await page.evaluate(() => window.scrollTo(0, 420));
+await page.waitForTimeout(200);
+const y0 = await page.evaluate(() => window.scrollY);
+await page.locator('table tbody tr').nth(14).tap();
+await page.locator('.back').waitFor();
+await page.waitForTimeout(300);
+await page.getByRole('button', { name: 'Ceder' }).click();
+await page.locator('.modal-card').waitFor();
+await page.waitForTimeout(300);
+await shot('83-ceder');
+await page.goBack();
+await page.waitForTimeout(300);
+ok('volver cierra la ventana', (await page.locator('.modal-card').count()) === 0 && (await page.locator('.back').count()) === 1);
+await page.goBack();
+await page.waitForTimeout(500);
+ok('volver cierra la ficha', (await page.locator('.back').count()) === 0);
+ok('y recupera la altura', Math.abs((await page.evaluate(() => window.scrollY)) - y0) < 40 && y0 > 0);
+await page.locator('table tbody tr').nth(22).tap();
+await page.getByRole('button', { name: 'Ceder' }).click();
+if (await page.locator('.loanbtn').count()) { await page.locator('.loanbtn').first().click(); await page.locator('.toast').waitFor(); console.log(await page.locator('.toast').textContent()); await page.waitForTimeout(300); await shot('84-cedido'); }
+await nav('Inicio');
+await page.waitForTimeout(200);
+// atrás desde otra pestaña lleva a Inicio
+await nav('Mercado');
+await page.waitForTimeout(200);
+await page.goBack();
+await page.waitForTimeout(300);
+ok('volver lleva a inicio', await page.getByText('Próximo partido').count());
+await shot('85-inicio');
+const t0 = Date.now();
+await page.getByText('Continuar hasta el partido').click();
+await page.waitForTimeout(900);
+await shot('86-avanzando');
+await page.getByRole('button', { name: 'Simular' }).waitFor({ timeout: 120000 });
+console.log('hasta el partido:', Date.now() - t0, 'ms');
+const t1 = Date.now();
+await page.getByRole('button', { name: 'Simular' }).click();
+await page.locator('.back').waitFor({ timeout: 120000 });
+console.log('simular la jornada:', Date.now() - t1, 'ms · hilos', hilos);
+await page.waitForTimeout(400);
+await shot('87-partido');
+await nav('Competición');
+await page.getByText('LaLiga', { exact: true }).click();
+await page.getByRole('tab', { name: 'Clasificación' }).click();
+await page.getByRole('tab', { name: 'Once' }).click();
+await page.waitForTimeout(900);
+await shot('88-once');
+// directo: volver pregunta
+for (let i = 0; i < 3; i++) {
+  await nav('Inicio');
+  await page.waitForTimeout(500);
+  if (await page.getByText('Continuar hasta el partido').count()) { await page.getByText('Continuar hasta el partido').click(); await page.getByText('Jugar en directo').waitFor({ timeout: 120000 }); }
+  break;
+}
+await page.getByText('Jugar en directo').click();
+await page.locator('.xcard').first().waitFor({ timeout: 60000 });
+await page.getByText('Empezar partido').tap();
+await page.waitForTimeout(4000);
+await page.goBack();
+await page.waitForTimeout(400);
+ok('volver en directo pregunta', await page.getByText('¿Qué hacemos con el partido?').count());
+await shot('89-salir');
+await page.goBack();
+await page.waitForTimeout(400);
+ok('y volver otra vez lo cierra', !(await page.getByText('¿Qué hacemos con el partido?').count()) && (await page.locator('.pitch3d').count()));
+await page.locator('[aria-label="Ajustes del partido"]').tap();
+await page.waitForTimeout(300);
+await shot('90-ajustes');
+await page.locator('[aria-label="Ajustes del partido"]').tap();
+await page.locator('.spd button').nth(3).tap();
+await page.locator('.pp').tap();
+// hasta que haya una repetición guardada
+await page.locator('.replist button').first().waitFor({ timeout: 150000 }).catch(() => console.log('sin repeticiones'));
+if (await page.locator('.replist button').count()) {
+  await page.locator('.replist button').first().tap();
+  await page.locator('.rcam').waitFor();
+  await page.waitForTimeout(700);
+  await shot('91-repeticion');
+  await page.locator('.rcam').tap();
+  await page.waitForTimeout(500);
+  await shot('92-repeticion-tv');
+}
+await page.evaluate(() => 0);
+await page.getByText('Salir del partido').tap();
+await page.getByText('Simular lo que queda').tap();
+await page.getByText('Guardar y continuar').waitFor({ timeout: 60000 });
+await page.getByText('Guardar y continuar').tap();
+await page.locator('.back').waitFor({ timeout: 60000 });
+ok('partido guardado', 1);
+console.log(errors.length ? errors.join('\n') : 'sin errores');
+await browser.close();
