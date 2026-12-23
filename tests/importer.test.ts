@@ -6,7 +6,7 @@ import { importPlayers, parseImportFile, parseMoney, nationCode } from '../src/c
 const csv = `Nombre;Equipo;Posiciones;Media;Potencial;Edad;Altura;Pie preferido;Valor;Sueldo;Nacionalidad;Aceleración;Velocidad;Definición;Pase corto;Control del balón;Regate;Entrada de pie;Conciencia defensiva
 Lamine Yamal;FC Barcelona;ED,MCO;89;95;19;180;Izquierdo;€150M;€250K;España;91;88;82;85;91;93;30;28
 Pedri González;FC Barcelona;MC;87;91;23;174;Derecho;€110M;€200K;España;80;72;74;91;91;88;65;70
-Desconocido;Juventus;DC;80;82;27;185;Derecho;€30M;€90K;Italia;70;71;80;70;76;72;30;30
+Desconocido;Boca Juniors;DC;80;82;27;185;Derecho;€30M;€90K;Italia;70;71;80;70;76;72;30;30
 `;
 
 describe('importación de plantillas', () => {
@@ -25,7 +25,7 @@ describe('importación de plantillas', () => {
     expect(list[0]!.attrs.ball_control).toBe(91);
     const pre = importPlayers(db, list, true);
     expect(pre.matchedClubs.map((c) => c.name)).toEqual(['Barcelona']);
-    expect(pre.unmatched[0]!.club).toBe('Juventus');
+    expect(pre.unmatched[0]!.club).toBe('Boca Juniors');
     importPlayers(db, list);
     const barca = db.rows<{ name: string; ovr: number; origin: string; foot: string; positions: string; value: number }>("SELECT p.name, p.ovr, p.origin, p.foot, p.positions, p.value FROM player p JOIN club c ON c.id = p.club_id WHERE c.short = 'FCB' ORDER BY p.ovr DESC");
     expect(barca.length).toBe(2);
