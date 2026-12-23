@@ -287,3 +287,5 @@ nav.bottom .ic { position: relative; }
 @media (orientation: landscape) and (max-height: 520px) { .live.board .stage, .live.board.upright .stage { height: 100vh; height: 100dvh; } }
 @media (min-width: 900px) and (min-height: 521px) { .live.board .stage { height: min(56vw, 72vh); } }
 .live.board.presenting .stage { height: 100dvh; }
+
+.diag { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.74rem; background: var(--card2); border-radius: 10px; padding: 10px; margin: 8px 0 0; user-select: all; }
