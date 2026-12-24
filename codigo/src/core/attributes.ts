@@ -157,9 +157,9 @@ export function familiarity(listed: Pos[], q: Pos): number {
   for (const p of listed) {
     const [pr, pc] = POS_COORD[p];
     const dr = Math.abs(pr - qr);
-    // las bandas son simétricas: un lateral derecho conoce el puesto de lateral izquierdo
+    // la banda contraria es el mismo oficio, pero no el mismo sitio: algo se pierde
     const sideP = pc === 2 ? 0 : 1, sideQ = qc === 2 ? 0 : 1;
-    const dc = sideP === sideQ ? (pc === qc ? 0 : 0.6) : 1;
+    const dc = sideP === sideQ ? (pc === qc ? 0 : 0.9) : 1;
     const f = Math.exp(-(dr * dr * 0.11 + dc * dc * 0.16));
     best = Math.max(best, f * (p === listed[0] ? 1 : 0.97));
   }

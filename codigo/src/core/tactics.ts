@@ -2,7 +2,7 @@
  * Formaciones, roles e instrucciones. Los roles tienen su propia media (no es lo mismo un lateral
  * defensivo que uno ofensivo) y cambian cómo se mueve el jugador en el motor.
  */
-import { type AttrKey, type Attrs, type Foot, type Pos, familiarity, zonePos } from './attributes';
+import { type AttrKey, type Attrs, type Foot, type Pos, POS_COORD, familiarity, zonePos } from './attributes';
 
 export interface RoleDef {
   key: string;
@@ -170,6 +170,8 @@ export interface Tactic {
   instr: Instructions;
   takers: { pk: number | null; fk: number | null; ck: number | null };
   captain: number | null;
+  /** Cómo estaban puestos en cada dibujo que has usado (para volver a él tal cual). */
+  memo?: Record<string, Slot[]>;
 }
 
 export interface SquadPlayer {
@@ -199,34 +201,153 @@ export function emptySlots(formation: string): Slot[] {
   return f.map(([row, col]) => ({ row, col, role: defaultRole(zonePos(row, col) ?? 'CM'), pid: null }));
 }
 
+type Placeable = Pick<SquadPlayer, 'positions' | 'attrs' | 'foot' | 'weak_foot'>;
+
+/** Mejor rol de un jugador en una posición (se queda con el que ya tiene si vale allí y rinde parecido). */
+export function bestRole(p: Placeable | undefined, pos: Pos, keep?: string): string {
+  const rs = rolesFor(pos);
+  if (!p) return keep && rs.some((r) => r.key === keep) ? keep : defaultRole(pos);
+  let k = rs[0]!.key, bv = -1;
+  for (const r of rs) {
+    const v = roleRating(p.attrs, p.positions, pos, r.key, p.foot, p.weak_foot) + (r.key === keep ? 1.5 : 0);
+    if (v > bv) { bv = v; k = r.key; }
+  }
+  return k;
+}
+
+const sideOf = (q: Pos) => { const c = POS_COORD[q][1]; return c === 0 ? -1 : c === 4 ? 1 : 0; };
+/** Sabe jugar ahí: es una de sus posiciones o una muy parecida (y no en la banda contraria). */
+export function knowsPos(listed: Pos[], q: Pos): boolean {
+  if (listed.includes(q)) return true;
+  if (q === 'GK' || listed[0] === 'GK') return false;
+  const s = sideOf(q);
+  if (s && !listed.some((x) => sideOf(x) === s)) return false;
+  return familiarity(listed, q) >= 0.84;
+}
 /**
- * Elige el mejor once para unos huecos (voraz por mejor encaje, con el cansancio en cuenta).
+ * Lo que vale poner a un jugador en una posición: su media con el mejor rol, y castigo de verdad si no es
+ * su sitio (la banda contraria, un mediapunta de lateral…). Sirve para colocar, no para jugar el partido.
+ */
+const PV = new WeakMap<Attrs, Partial<Record<Pos, number>>>();
+export function placeValue(p: Placeable, pos: Pos): number {
+  let m = PV.get(p.attrs);
+  if (!m) PV.set(p.attrs, (m = {}));
+  return (m[pos] ??= placeValue0(p, pos));
+}
+function placeValue0(p: Placeable, pos: Pos): number {
+  const v = Math.max(...rolesFor(pos).map((r) => roleRating(p.attrs, p.positions, pos, r.key, p.foot, p.weak_foot)));
+  if (p.positions.includes(pos)) return v + (p.positions[0] === pos ? 1.5 : 0.5);
+  if ((pos === 'GK') !== (p.positions[0] === 'GK')) return v - 60;
+  const s = sideOf(pos), f = familiarity(p.positions, pos);
+  let bad = (1 - f) * 34;
+  // un extremo que solo figura en una banda no se cambia a la otra
+  if (s && !p.positions.some((x) => sideOf(x) === s) && p.positions.some((x) => sideOf(x) === -s)) bad += 7;
+  return v - bad;
+}
+
+/** Reparto óptimo (método húngaro): cada fila, una columna distinta, con la suma mayor posible. */
+export function bestAssignment(val: number[][]): number[] {
+  const n = val.length, m = val[0]?.length ?? 0;
+  if (!n || !m) return val.map(() => -1);
+  const BIG = 1e4;
+  const cost = (i: number, j: number) => (i < n && j < m ? -val[i]![j]! : i < n ? BIG : 0);
+  const M = Math.max(n, m);
+  const u = new Array<number>(n + 1).fill(0), v = new Array<number>(M + 1).fill(0), p = new Array<number>(M + 1).fill(0), way = new Array<number>(M + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array<number>(M + 1).fill(Infinity), used = new Array<boolean>(M + 1).fill(false);
+    do {
+      used[j0] = true;
+      const i0 = p[j0]!;
+      let d = Infinity, j1 = 0;
+      for (let j = 1; j <= M; j++) {
+        if (used[j]) continue;
+        const c = cost(i0 - 1, j - 1) - u[i0]! - v[j]!;
+        if (c < minv[j]!) { minv[j] = c; way[j] = j0; }
+        if (minv[j]! < d) { d = minv[j]!; j1 = j; }
+      }
+      for (let j = 0; j <= M; j++) if (used[j]) { u[p[j]!]! += d; v[j]! -= d; } else minv[j]! -= d;
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do { const j1 = way[j0]!; p[j0] = p[j1]!; j0 = j1; } while (j0);
+  }
+  const out = new Array<number>(n).fill(-1);
+  for (let j = 1; j <= M; j++) if (p[j]! > 0 && j <= m) out[p[j]! - 1] = j - 1;
+  return out;
+}
+
+/**
+ * Elige el mejor once para unos huecos: el reparto con más valor total, con el cansancio en cuenta.
  * Respeta a los jugadores ya fijados si `keep` es true.
  */
 export function pickLineup(slots: Slot[], squad: SquadPlayer[], keep = false, maxExt = 99, extOf?: (p: SquadPlayer) => boolean): Slot[] {
   const out = slots.map((s) => ({ ...s, pid: keep ? s.pid : null }));
-  const avail = squad.filter((p) => p.available);
   const used = new Set(out.map((s) => s.pid).filter((x): x is number => x !== null));
-  const pairs: { si: number; p: SquadPlayer; v: number }[] = [];
-  for (let si = 0; si < out.length; si++) {
-    if (out[si]!.pid !== null) continue;
-    const pos = slotPos(out[si]!);
-    for (const p of avail) {
-      if (used.has(p.id)) continue;
-      const v = roleRating(p.attrs, p.positions, pos, out[si]!.role, p.foot, p.weak_foot) * (0.82 + 0.18 * Math.min(1, p.condition / 100));
-      pairs.push({ si, p, v: pos === 'GK' ? v + 50 : v });
+  let avail = squad.filter((p) => p.available && !used.has(p.id));
+  const open = out.map((s, i) => (s.pid === null ? i : -1)).filter((i) => i >= 0);
+  if (!open.length || !avail.length) return out;
+  const fixedExt = extOf ? out.filter((s) => s.pid !== null && extOf(squad.find((p) => p.id === s.pid)!)).length : 0;
+  const cache = new Map<string, number>();
+  const val = (p: SquadPlayer, pos: Pos) => {
+    const k = `${p.id}${pos}`;
+    let v = cache.get(k);
+    if (v === undefined) { v = placeValue(p, pos) * (0.82 + 0.18 * Math.min(1, p.condition / 100)); cache.set(k, v); }
+    return v;
+  };
+  // si sobran extracomunitarios se va quitando al que menos aporta y se vuelve a repartir
+  for (let guard = 0; guard < 30; guard++) {
+    const a = bestAssignment(open.map((i) => avail.map((p) => val(p, slotPos(out[i]!)))));
+    const got = open.map((i, k) => ({ i, p: a[k]! >= 0 ? avail[a[k]!]! : null }));
+    const ext = extOf ? got.filter((g) => g.p && extOf(g.p)) : [];
+    if (extOf && fixedExt + ext.length > maxExt && avail.some((p) => !extOf(p))) {
+      const w = ext.sort((x, y) => val(x.p!, slotPos(out[x.i]!)) - val(y.p!, slotPos(out[y.i]!)))[0];
+      if (w) { avail = avail.filter((p) => p !== w.p); continue; }
     }
-  }
-  pairs.sort((a, b) => b.v - a.v);
-  let ext = extOf ? out.filter((s) => s.pid !== null && extOf(squad.find((p) => p.id === s.pid)!)).length : 0;
-  for (const { si, p } of pairs) {
-    if (out[si]!.pid !== null || used.has(p.id)) continue;
-    if (extOf && extOf(p) && ext >= maxExt) continue;
-    out[si]!.pid = p.id;
-    used.add(p.id);
-    if (extOf && extOf(p)) ext++;
+    for (const g of got) if (g.p) out[g.i] = { ...out[g.i]!, pid: g.p.id, role: keep ? out[g.i]!.role : bestRole(g.p, slotPos(out[g.i]!), out[g.i]!.role) };
+    break;
   }
   return out;
+}
+
+/**
+ * Cambia de dibujo moviendo lo mínimo: cada uno va al hueco más cercano a donde estaba, siempre que sepa jugar
+ * ahí. Si ya habías usado ese dibujo, los que siguen en el campo recuperan su sitio y su rol.
+ */
+export function changeFormation(t: Tactic, formation: string, players: SquadPlayer[]): Tactic {
+  const by = new Map(players.map((p) => [p.id, p]));
+  const now = t.slots.filter((s) => s.pid !== null && by.has(s.pid));
+  const memo = { ...(t.memo ?? {}), [t.formation]: t.slots.map((s) => ({ ...s })) };
+  const old = t.memo?.[formation];
+  const base = (old ?? emptySlots(formation)).map((s) => ({ ...s, pid: old && s.pid !== null && now.some((q) => q.pid === s.pid) ? s.pid : null }));
+  const placed = new Set(base.map((s) => s.pid));
+  const left = now.filter((s) => !placed.has(s.pid));
+  const open = base.map((s, i) => (s.pid === null ? i : -1)).filter((i) => i >= 0);
+  if (left.length && open.length) {
+    const a = bestAssignment(left.map((q) => open.map((i) => {
+      const s = base[i]!, p = by.get(q.pid!)!;
+      if ((s.row === 0) !== (q.row === 0)) return -500;
+      const dr = s.row - q.row, dc = s.col - q.col;
+      // con uno menos, mejor que falte un hueco de arriba que uno de atrás
+      return placeValue(p, slotPos(s)) - (dr * dr * 1.1 + dc * dc * 1.5) + (left.length < open.length ? (s.row === 1 ? 40 : (5 - s.row) * 4) : 0);
+    })));
+    left.forEach((q, k) => {
+      const i = open[a[k]!];
+      if (i === undefined) return;
+      base[i] = { ...base[i]!, pid: q.pid, role: bestRole(by.get(q.pid!), slotPos(base[i]!), q.role) };
+    });
+  }
+  return { ...t, formation, slots: base, memo };
+}
+
+/** Nombre del dibujo que forman unos huecos: el conocido si coincide y, si no, defensas-medios-delanteros. */
+export function guessFormation(slots: Slot[]): string {
+  const key = (q: { row: number; col: number }[]) => q.map((s) => s.row * 10 + s.col).sort((a, b) => a - b).join();
+  const k = key(slots);
+  for (const f of FORMATION_NAMES) if (key(FORMATIONS[f]!.map(([row, col]) => ({ row, col }))) === k) return f;
+  const def = slots.filter((s) => s.row === 1 || (s.row === 2 && (s.col === 0 || s.col === 4) && slots.filter((q) => q.row === 1).length === 3)).length;
+  const fw = slots.filter((s) => s.row === 5).length;
+  return `${def}-${10 - def - fw}-${fw}`;
 }
 
 /** Banquillo: los 9 mejores que quedan, con un portero. */

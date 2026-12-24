@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { genPlayer } from '../src/core/generate';
 import { Rng } from '../src/core/rng';
-import { roleRating, zoneMap, aiTactic, FORMATIONS, slotPos } from '../src/core/tactics';
-import { familiarity } from '../src/core/attributes';
+import { DEFAULT_INSTR, FORMATION_NAMES, type SquadPlayer, type Tactic, changeFormation, emptySlots, knowsPos, pickLineup, roleRating, zoneMap, aiTactic, FORMATIONS, slotPos } from '../src/core/tactics';
+import { ATTR_KEYS, type Attrs, type Pos, familiarity } from '../src/core/attributes';
+import { mendName } from '../src/core/kitfix';
 
 describe('posiciones y roles', () => {
   const rng = new Rng(4);
@@ -43,5 +44,42 @@ describe('posiciones y roles', () => {
     const gkSlot = t.slots.find((s) => slotPos(s) === 'GK')!;
     expect(squad.find((p) => p.id === gkSlot.pid)!.positions[0]).toBe('GK');
     expect(t.bench.length).toBe(9);
+  });
+});
+
+describe('cambios de dibujo y de jugadores', () => {
+  const mk = (id: number, positions: Pos[], foot: 'D' | 'I' = 'D'): SquadPlayer => {
+    const attrs = Object.fromEntries(ATTR_KEYS.map((k) => [k, k.startsWith('gk_') ? (positions[0] === 'GK' ? 84 : 10) : positions[0] === 'GK' ? 40 : 78])) as Attrs;
+    return { id, short: `J${id}`, positions, attrs, foot, weak_foot: 3, ovr: 78, condition: 100, available: true, nationality: 'ES' };
+  };
+  const xi = [mk(1, ['GK']), mk(2, ['LB'], 'I'), mk(3, ['CB']), mk(4, ['CB']), mk(5, ['RB']), mk(6, ['CDM', 'CM']), mk(7, ['CM', 'CDM']), mk(8, ['LW', 'ST']), mk(9, ['CAM', 'CM']), mk(10, ['RW', 'RM'], 'I'), mk(11, ['ST'])];
+  const at = (t: Tactic, id: number) => slotPos(t.slots.find((s) => s.pid === id)!);
+  const t0: Tactic = { formation: '4-2-3-1', slots: pickLineup(emptySlots('4-2-3-1'), xi), bench: [], instr: DEFAULT_INSTR, takers: { pk: null, fk: null, ck: null }, captain: null };
+
+  it('cada uno sale en su sitio y el extremo solo por su banda', () => {
+    expect([1, 2, 5, 8, 9, 10, 11].map((i) => at(t0, i))).toEqual(['GK', 'LB', 'RB', 'LW', 'CAM', 'RW', 'ST']);
+  });
+  it('en ningún dibujo se pierde nadie ni cambia de banda, y al volver todo queda igual', () => {
+    let t = t0;
+    for (const f of FORMATION_NAMES) {
+      t = changeFormation(t, f, xi);
+      expect(new Set(t.slots.map((s) => s.pid)).size).toBe(11);
+      expect(t.slots.every((s) => s.pid !== null)).toBe(true);
+      expect(t.slots.find((s) => s.pid === 10)!.col).toBeGreaterThanOrEqual(2);
+      expect(at(t, 9)).not.toMatch(/^(LB|RB|CB)$/);
+    }
+    const back = changeFormation(t, '4-2-3-1', xi);
+    expect(back.slots).toEqual(t0.slots);
+  });
+  it('sabe quién puede jugar en cada puesto', () => {
+    expect(knowsPos(['RW', 'RM'], 'LW')).toBe(false);
+    expect(knowsPos(['CDM', 'CM'], 'LB')).toBe(false);
+    expect(knowsPos(['LB'], 'LWB')).toBe(true);
+    expect(knowsPos(['CM'], 'CDM')).toBe(true);
+  });
+  it('arregla las letras rotas de los nombres', () => {
+    expect(mendName('Ab?iu')).toBe('Abțiu');
+    expect(mendName('Cara?in')).toBe('Carașin');
+    expect(mendName('¿Quién?')).toBe('¿Quién?');
   });
 });

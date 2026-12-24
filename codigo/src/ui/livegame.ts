@@ -10,9 +10,8 @@ import { type Clip, LAG, Scout, pickClips } from '../core/director';
 
 import { sound } from './sound';
 
-/** Lo que necesita el partido de quien lo dibuja: la vista cenital (`board.ts`) o la 3D (`match3d/view.ts`). */
+/** Lo que necesita el partido de quien lo dibuja: la vista desde arriba (`board.ts`). */
 export interface PitchView {
-  readonly is2d: boolean;
   cam: string;
   labels: boolean;
   owner: number;
@@ -138,8 +137,9 @@ export class LiveGame {
   }
   toggle() { if (this.playing && !this.replay) this.pause(); else this.play(); }
   set(o: Partial<LiveOpts>) {
+    const again = (o.minutes !== undefined && o.minutes !== this.opts.minutes) || (o.replays !== undefined && o.replays !== this.opts.replays);
     this.opts = { ...this.opts, ...o };
-    if (this.scout?.done) this.choose();
+    if (again && this.scout?.done) this.choose();
     this.dirty = 5;
     this.onChange();
   }
@@ -176,11 +176,12 @@ export class LiveGame {
     const s = this.scout!;
     const n = Math.max(this.match.stepN, this.clip?.b ?? 0);
     const spanAll = 5 * 60 * (this.half <= 2 ? 48 : 16);
-    const half = ((this.opts.minutes * 60) / this.opts.speed) * (this.half <= 2 ? 0.5 : 0.17);
+    // la velocidad no cambia qué jugadas se ven: solo lo rápido que pasan
+    const half = this.opts.minutes * 60 * (this.half <= 2 ? 0.5 : 0.17);
     // se descuenta lo que se va en saltos y en repetir los goles
     const goals = s.moments.filter((x) => x.kind === 'goal' && x.b > n).length;
-    const budget = half * Math.min(1, Math.max(0, s.end - n) / spanAll) * 0.86 - (this.opts.replays && this.opts.speed <= 2 ? goals * 8 : 0);
-    this.clips = pickClips(s.moments, n, s.end, budget, { tight: this.opts.speed >= 4 });
+    const budget = half * Math.min(1, Math.max(0, s.end - n) / spanAll) * 0.86 - (this.opts.replays ? goals * 8 : 0);
+    this.clips = pickClips(s.moments, n, s.end, budget);
   }
   private sync() {
     const v = this.view;
@@ -256,13 +257,13 @@ export class LiveGame {
     }
     const sp = this.opts.speed;
     if (this.gap) return this.frameGap(dt);
-    let rate = this.opts.mode === 'entero' ? sp : sp === 1 ? 1 : sp === 2 ? 1.1 : sp === 4 ? 1.25 : 1.4;
+    let rate: number = sp;
     // con el balón muerto (saques, celebraciones largas) el tiempo corre algo más
-    if (this.opts.mode === 'resumen' && m.ball === 'dead' && m.dead && m.dead.t > 3.5 && m.dead.kind !== 'kickoff') rate *= 1.8;
+    if (m.ball === 'dead' && m.dead && m.dead.t > 4 && (m.dead.kind !== 'kickoff' || m.dead.t < 38)) rate *= 3;
     this.n += dt * 5 * rate;
     let guard = 0;
-    while (v.lastN < this.n + LAG && !m.finished && m.half === this.half && guard++ < 40) this.stepOne();
-    if (guard >= 40) this.n = v.lastN - LAG;
+    while (v.lastN < this.n + LAG && !m.finished && m.half === this.half && guard++ < 60) this.stepOne();
+    if (guard >= 60) this.n = v.lastN - LAG;
     this.flush(this.n);
     v.render(Math.min(this.n, v.lastN), dt * rate, dt);
     sound.level(m.danger);
@@ -287,7 +288,7 @@ export class LiveGame {
   /** Salto entre jugadas: la imagen se funde y corre el reloj. */
   private frameGap(dt: number) {
     const m = this.match, v = this.view!;
-    const D = { 1: 1.0, 2: 0.75, 4: 0.55, 8: 0.4 }[this.opts.speed];
+    const D = { 1: 1.3, 2: 0.9, 4: 0.6, 8: 0.45 }[this.opts.speed];
     this.gapT += dt;
     if (this.gapT < 0.2) { this.n += dt * 5; v.render(Math.min(this.n, v.lastN), dt, dt); return; }
     const goal = Math.min(1, (this.gapT - 0.2) / (D - 0.2));
@@ -332,10 +333,10 @@ export class LiveGame {
   private autoReplay = false;
   private replaying = false;
   /** Cámara de la repetición: se puede cambiar mientras se ve. */
-  replayCam = 'goal';
+  replayCam = 'topzoom';
   nextReplayCam() {
     if (!this.replay || !this.view) return;
-    const order = this.view.is2d ? ['topzoom', 'top', 'topfull'] : ['goal', 'tv', 'behind'];
+    const order = ['topzoom', 'top', 'topfull'];
     this.replayCam = order[(order.indexOf(this.replayCam) + 1) % order.length]!;
     this.view.cam = this.replayCam;
     this.view.snapCamera();
@@ -351,7 +352,6 @@ export class LiveGame {
     this.autoReplay = auto && this.playing;
     if (!this.replaying) this.camBefore = v.cam;
     this.replaying = true;
-    if (v.is2d !== this.replayCam.startsWith('top')) this.replayCam = v.is2d ? 'topzoom' : 'goal';
     v.reset(m);
     v.cam = this.replayCam;
     for (let i = 0; i < LAG + 2; i++) { m.step(); v.push(); }

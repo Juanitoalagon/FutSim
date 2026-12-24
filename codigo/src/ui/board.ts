@@ -1,6 +1,6 @@
 /**
  * El partido visto desde arriba: chapas con el número, el balón a escala y las líneas que explican la jugada
- * (pases, desmarques, línea defensiva y fuera de juego). Es un lienzo 2D: gasta mucho menos que la vista 3D.
+ * (pases, desmarques, línea defensiva y fuera de juego), con el campo metido en su estadio: vallas, banquillos y grada.
  * Va unas décimas por detrás del motor, así que sabe adónde va cada balón y cada carrera.
  */
 import { flightAt, type Match } from '../core/engine';
@@ -9,9 +9,14 @@ import { gkKitsOf, type Kit } from '../core/clubs';
 /** Encuadres: siguiendo el balón, campo entero, campo de pie y de cerca (repeticiones). */
 export type BoardCam = 'top' | 'topfull' | 'topup' | 'topzoom';
 export const isBoard = (c: string): c is BoardCam => c.startsWith('top');
-export interface BoardShow { passes: boolean; lines: boolean; allNames: boolean }
+/** `back`: unir la defensa (nunca, solo cuando te atacan, siempre). */
+export interface BoardShow { passes: boolean; back: 'no' | 'def' | 'si'; offside: boolean; allNames: boolean }
+export const SHOW0: BoardShow = { passes: true, back: 'def', offside: true, allNames: false };
 
 const L = 105, W = 68, STEP = 0.2;
+/** Metros que se pintan alrededor del césped (vallas y grada). */
+const M = 17;
+const ADS = ['FUTSIM', 'NORTE ENERGÍA', 'COLA RÍO', 'BANCO SUR', 'AEROLÍNEAS LUZ', 'CAFÉ PLAZA', 'MOTOR UNO', 'TELEFONÍA ECO'];
 interface Frame {
   n: number;
   /** x, y, orientación x, y, carrera (0/1), destino x, y */
@@ -42,7 +47,7 @@ export class BoardView {
   readonly is2d = true;
   cam: string = 'top';
   labels = true;
-  show: BoardShow = { passes: true, lines: true, allNames: false };
+  show: BoardShow = SHOW0;
   owner = -1;
   orbit = { a: 0, r: 0, h: 0, x: 0, z: 0 };
   private g: CanvasRenderingContext2D;
@@ -65,9 +70,6 @@ export class BoardView {
   private dpr = 1;
   private w = 640;
   private h = 360;
-  /** Alto que ocupan el marcador y los botones: el campo se encaja en lo que queda. */
-  private padT = 0;
-  private padB = 0;
   private grass: HTMLCanvasElement | null = null;
   private grassKey = '';
   private gs = 1;
@@ -75,6 +77,10 @@ export class BoardView {
   private kits: [Kit, Kit, Kit, Kit];
   private net = [-99, -99];
   private offA = 0;
+  /** Fuera de juego que se está enseñando: dónde estaba la línea y quién la pasaba. */
+  private offs: { x: number; pid: number; until: number; fl: object } | null = null;
+  private backA = [0, 0];
+  private zoom = 1;
   private time = 0;
 
   constructor(readonly canvas: HTMLCanvasElement, match: Match, private opts: { me: 0 | 1; night: boolean }) {
@@ -112,6 +118,7 @@ export class BoardView {
     this.traces = [];
     this.mode = '';
     this.err = [0, 0];
+    this.offs = null;
     this.net = [-99, -99];
     this.lastAnimT = match.P.map((p) => p.animT);
     while (this.chips.length < match.P.length) this.chips.push({ x: 0, y: 0, v: 0, head: 0, ox: 0, oy: 0, run: 0, rx: 0, ry: 0, trail: [], seen: false });
@@ -145,30 +152,117 @@ export class BoardView {
   }
 
   /* ---------------- césped ---------------- */
-  private drawGrass(s: number, up: boolean) {
-    const key = `${s.toFixed(2)}|${up}|${this.dpr}`;
+  private drawGrass(s0: number, up: boolean) {
+    // el dibujo se hace una vez y luego se escala con la cámara (con un tope para no gastar memoria)
+    const s = Math.min(s0, 21 / this.dpr);
+    const key = `${s.toFixed(1)}|${up}|${this.dpr}`;
     if (key === this.grassKey) return;
     this.grassKey = key;
     this.gs = s;
-    const M = 5, c = document.createElement('canvas'), k = s * this.dpr;
+    const c = document.createElement('canvas'), k = s * this.dpr;
     const PW = up ? W : L, PH = up ? L : W;
     c.width = Math.ceil((PW + 2 * M) * k);
     c.height = Math.ceil((PH + 2 * M) * k);
     const g = c.getContext('2d')!;
     const night = this.opts.night;
-    const [a, b, edge] = night ? ['#2c7a3d', '#2f8443', '#1d5a2c'] : ['#3b9147', '#419c4f', '#2a7237'];
-    g.fillStyle = edge;
-    g.fillRect(0, 0, c.width, c.height);
+    const [a, b, edge, floor] = night ? ['#2c7a3d', '#2f8443', '#256a35', '#20262b'] : ['#3b9147', '#419c4f', '#338040', '#6d7579'];
+    let r = 7;
+    const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
     // a partir de aquí se dibuja en metros, tumbado; de pie se gira
     g.scale(k, k);
     if (up) { g.translate(M, M + L); g.rotate(-Math.PI / 2); } else g.translate(M, M);
-    for (let i = 0; i < 20; i++) { g.fillStyle = i % 2 ? a : b; g.fillRect((i * L) / 20 - (i ? 0.02 : 2), -2, L / 20 + (i === 19 || !i ? 2 : 0.04), W + 4); }
-    // grano de la hierba
-    let r = 7;
-    const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 2600; i++) { g.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)'; g.fillRect(rnd() * (L + 4) - 2, rnd() * (W + 4) - 2, 0.25 + rnd() * 1.1, 0.12 + rnd() * 0.3); }
-    g.strokeStyle = g.fillStyle = 'rgba(255,255,255,0.86)';
-    g.lineWidth = Math.max(0.14, 1.1 / s);
+
+    /* grada: filas de asientos con gente de los dos colores */
+    g.fillStyle = floor;
+    g.fillRect(-M, -M, L + 2 * M, W + 2 * M);
+    const [H, A] = this.match.teams;
+    const seat = night ? '#2d363d' : '#8a949a';
+    const crowd = [H.kit.shirt, H.kit.shirt, H.kit.shirt2, '#e9e4da', '#2b3440', '#b98f6b', '#59636e'];
+    const away = [A.kit.shirt, A.kit.shirt, A.kit.shirt2, '#e9e4da', '#2b3440'];
+    const Z = 6.6, rows = 8, gap = 1.25;
+    const stand = (x: number, y: number, guest: boolean) => {
+      g.fillStyle = seat;
+      g.fillRect(x - 0.42, y - 0.42, 0.84, 0.84);
+      if (rnd() < 0.9) {
+        const list = guest ? away : crowd;
+        g.globalAlpha = night ? 0.72 : 0.92;
+        g.fillStyle = list[Math.floor(rnd() * list.length)]!;
+        g.beginPath(); g.arc(x + (rnd() - 0.5) * 0.24, y + (rnd() - 0.5) * 0.24, 0.4, 0, 7); g.fill();
+        g.globalAlpha = 1;
+      }
+    };
+    for (let q = 0; q < rows; q++) {
+      const d = Z + 0.7 + q * gap;
+      for (let x = -d; x <= L + d; x += 1.02) {
+        if (Math.abs(((x + 200) % 17.5) - 8) < 0.7) continue; // escaleras
+        const guest = x > L - 14;
+        stand(x, -d, guest);
+        stand(x, W + d, false);
+      }
+      for (let y = -d + 1; y <= W + d - 1; y += 1.02) {
+        if (Math.abs(((y + 200) % 17) - 8) < 0.7) continue;
+        stand(-d, y, false);
+        stand(L + d, y, y < 16);
+      }
+    }
+    // la grada se va oscureciendo hacia fuera
+    for (let q = 0; q < rows; q++) { const d = Z + q * gap; g.strokeStyle = `rgba(4,8,10,${0.05 + q * 0.05})`; g.lineWidth = gap; g.strokeRect(-d - gap / 2, -d - gap / 2, L + 2 * d + gap, W + 2 * d + gap); }
+
+    /* césped */
+    g.fillStyle = '#12181b';
+    g.fillRect(-Z, -Z, L + 2 * Z, W + 2 * Z);
+    const E = 4.1;
+    g.fillStyle = edge;
+    g.fillRect(-E, -E, L + 2 * E, W + 2 * E);
+    for (let i = 0; i < 20; i++) { g.fillStyle = i % 2 ? a : b; g.fillRect((i * L) / 20 - (i ? 0.02 : 1.6), -1.6, L / 20 + (i === 19 || !i ? 1.6 : 0.04), W + 3.2); }
+    for (let i = 0; i < 2600; i++) { g.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)'; g.fillRect(rnd() * (L + 6) - 3, rnd() * (W + 6) - 3, 0.25 + rnd() * 1.1, 0.12 + rnd() * 0.3); }
+
+    /* vallas de publicidad (marcas inventadas) y banquillos */
+    const tone = [[H.kit.shirt, '#ffffff'], ['#f3f5f2', '#16202a'], ['#17324f', '#ffd64a'], ['#b0252c', '#ffffff'], ['#0f6b52', '#ffffff'], ['#f2c531', '#1b1d1f']];
+    const BH = 1.5;
+    const ad = (x: number, y: number, w: number, rot: number, i: number) => {
+      const [bg, ink] = tone[i % tone.length]!;
+      g.save();
+      g.translate(x, y);
+      g.rotate(rot);
+      g.fillStyle = 'rgba(0,0,0,0.35)';
+      g.fillRect(-w / 2, -BH / 2 + 0.3, w, BH);
+      g.fillStyle = bg!;
+      g.fillRect(-w / 2 + 0.06, -BH / 2, w - 0.12, BH);
+      g.fillStyle = far(bg!, ink!) > 110 ? ink! : '#101518';
+      g.font = `700 1.35px ${FONT}`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(ADS[i % ADS.length]!, 0, 0.1, w - 0.8);
+      g.restore();
+    };
+    const e = E + BH / 2 + 0.1;
+    for (let i = 0; i < 10; i++) {
+      const w = L / 10, x = (i + 0.5) * w;
+      ad(x, W + e, w, up ? Math.PI : 0, i);
+      if (i < 3 || i > 6) ad(x, -e, w, up ? Math.PI : 0, i + 3);
+    }
+    for (let i = 0; i < 6; i++) { const w = W / 6, y = (i + 0.5) * w; ad(-e, y, w, up ? Math.PI / 2 : -Math.PI / 2, i + 1); ad(L + e, y, w, up ? Math.PI / 2 : Math.PI / 2, i + 4); }
+    for (const d of [0, 1]) {
+      // banquillo: techo, asientos con los suplentes y zona técnica
+      const kit = d ? A.kit : H.kit, x0 = d ? L / 2 + 5 : L / 2 - 19;
+      g.strokeStyle = 'rgba(255,255,255,0.5)';
+      g.lineWidth = 0.12;
+      g.setLineDash([0.7, 0.5]);
+      g.strokeRect(x0 - 0.6, -E + 0.1, 15.2, E - 1.5);
+      g.setLineDash([]);
+      g.fillStyle = 'rgba(0,0,0,0.4)';
+      g.fillRect(x0 + 0.2, -E - 2.1, 14, 2.3);
+      g.fillStyle = night ? '#4a5660' : '#c9d2d6';
+      g.fillRect(x0, -E - 2.3, 14, 2.2);
+      g.fillStyle = 'rgba(20,28,33,0.55)';
+      g.fillRect(x0 + 0.3, -E - 1.6, 13.4, 1.4);
+      for (let i = 0; i < 9; i++) { g.fillStyle = i % 4 === 3 ? '#20262b' : kit.shirt; g.beginPath(); g.arc(x0 + 1.3 + i * 1.42, -E - 0.9, 0.52, 0, 7); g.fill(); g.strokeStyle = 'rgba(255,255,255,0.45)'; g.lineWidth = 0.1; g.stroke(); }
+    }
+
+    /* líneas */
+    g.strokeStyle = g.fillStyle = 'rgba(255,255,255,0.9)';
+    g.lineWidth = Math.max(0.15, 1.1 / s);
     g.strokeRect(0, 0, L, W);
     g.beginPath(); g.moveTo(L / 2, 0); g.lineTo(L / 2, W); g.stroke();
     const arc = (x: number, y: number, q: number, a0: number, a1: number) => { g.beginPath(); g.arc(x, y, q, a0, a1); g.stroke(); };
@@ -185,16 +279,18 @@ export class BoardView {
       arc(X(11), W / 2, 9.15, d ? Math.PI - t : -t, d ? Math.PI + t : t);
       arc(X(0), 0, 1, d ? Math.PI / 2 : 0, d ? Math.PI : Math.PI / 2);
       arc(X(0), W, 1, d ? Math.PI : -Math.PI / 2, d ? Math.PI * 1.5 : 0);
+      for (const y of [0, W]) { g.fillStyle = '#f2c531'; g.beginPath(); g.moveTo(X(0), y); g.lineTo(X(1.1), y + (y ? 1 : -1) * 0.35); g.lineTo(X(0.15), y + (y ? 1 : -1) * 0.9); g.fill(); g.fillStyle = 'rgba(255,255,255,0.9)'; }
     }
     this.grass = c;
   }
 
   /* ---------------- chapas ---------------- */
-  private sprite(pid: number, R: number): HTMLCanvasElement {
+  private sprite(pid: number, R0: number): HTMLCanvasElement {
+    const R = Math.ceil(R0);
     const p = this.match.P[pid]!;
     const kit = this.kits[(p.pos === 'GK' ? 2 : 0) + p.team]!;
     const num = p.info.shirt || '';
-    const key = `${kit.shirt}${kit.shirt2}${kit.pattern}${num}${R.toFixed(1)}${this.dpr}`;
+    const key = `${kit.shirt}${kit.shirt2}${kit.pattern}${num}${R}|${this.dpr}`;
     const old = this.sprites.get(key);
     if (old) return old;
     if (this.sprites.size > 160) this.sprites.clear();
@@ -345,27 +441,27 @@ export class BoardView {
   }
 
   private radius() {
-    return Math.max(8.6, Math.min(this.cam === 'topzoom' ? 19 : 17, this.s * 1.72));
+    return Math.max(8, Math.min(this.cam === 'topzoom' ? 17 : 15.5, this.s * 1.46));
   }
   private moveCamera(dt: number, a: Frame) {
-    const up = this.cam === 'topup';
-    const PW = up ? W : L, PH = up ? L : W;
-    const cam = this.cam === 'orbit' ? 'topfull' : this.cam;
-    const over = this.cam === 'orbit';
-    this.padT = over ? 0 : up ? (this.h > this.w ? 42 : 6) : this.h > 330 && this.h > this.w * 0.7 ? 44 : 6;
-    this.padB = over ? 0 : this.h > this.w * 0.7 ? 56 : 6;
-    const H = this.h - this.padT - this.padB;
-    const fit = Math.min(this.w / (PW + 5), H / (PH + 5));
-    let s = fit;
-    if (cam === 'top') s = Math.max(fit, Math.min(H / (PH + 4), this.w / 62));
-    if (cam === 'topup') s = Math.max(fit, Math.min(this.w / (PW + 4), H / 62));
-    if (cam === 'topzoom') s = Math.max(fit, Math.min(H / (PH + 4), this.w / 62)) * 1.75;
-    this.s = s;
-    this.drawGrass(s, up);
+    const up = this.cam === 'topup', cam = this.cam === 'orbit' ? 'topfull' : this.cam;
+    const PW = up ? W : L, PH = up ? L : W, H = this.h;
+    // lo que se deja ver del estadio alrededor
+    const fit = Math.min(this.w / (PW + 12), H / (PH + 12));
+    let base = fit;
+    if (cam === 'top') base = Math.max(fit, Math.min(H / (PH + 8), this.w / 58));
+    if (cam === 'topup') base = Math.max(fit, Math.min(this.w / (PW + 6), H / 60));
+    if (cam === 'topzoom') base = Math.max(fit, Math.min(H / (PH + 8), this.w / 58)) * 1.7;
+    this.drawGrass(base * (cam === 'top' ? 1.1 : 1), up);
+    // cerca del área la cámara se acerca un poco (y corta algo de la banda contraria)
+    const deep = cam === 'top' || cam === 'topup' ? Math.max(0, Math.min(1, (Math.abs(this.bx - L / 2) - 24) / 14)) : 0;
+    const kz = this.snap ? 1 : 1 - Math.exp(-dt * 1.3);
+    this.zoom += (1 + deep * 0.2 - this.zoom) * kz;
+    const s = (this.s = base * this.zoom);
     // se adelanta un poco hacia donde ataca el equipo con balón
     const lead = cam === 'topzoom' ? 0 : this.match.dir(a.poss) * 5;
     const vw = (up ? H : this.w) / s, vh = (up ? this.w : H) / s;
-    const cl = (v: number, view: number, size: number) => (view >= size + 5 ? size / 2 : Math.max(view / 2 - 3, Math.min(size - view / 2 + 3, v)));
+    const cl = (v: number, view: number, size: number) => (view >= size + 17 ? size / 2 : Math.max(view / 2 - 8.5, Math.min(size - view / 2 + 8.5, v)));
     const tx = cl(this.bx + lead, vw, L), ty = cl(this.by, vh, W);
     const k = this.snap ? 1 : 1 - Math.exp(-dt * (cam === 'topzoom' ? 3.2 : 1.9));
     this.cx += (tx - this.cx) * k;
@@ -373,18 +469,18 @@ export class BoardView {
   }
   /** De metros a puntos de pantalla. */
   private X(x: number, y: number) { return this.cam === 'topup' ? this.w / 2 + (y - this.cy) * this.s : this.w / 2 + (x - this.cx) * this.s; }
-  private Y(x: number, y: number) { const m = this.padT + (this.h - this.padT - this.padB) / 2; return this.cam === 'topup' ? m - (x - this.cx) * this.s : m + (y - this.cy) * this.s; }
+  private Y(x: number, y: number) { const m = this.h / 2; return this.cam === 'topup' ? m - (x - this.cx) * this.s : m + (y - this.cy) * this.s; }
 
   private paint(vis: number[], a: Frame, n: number, dt: number, real: number) {
     const g = this.g, m = this.match, R = this.radius(), up = this.cam === 'topup', s = this.s;
     const X = (x: number, y: number) => this.X(x, y), Y = (x: number, y: number) => this.Y(x, y);
     const snap = this.snap;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    g.fillStyle = this.opts.night ? '#1d5a2c' : '#2a7237';
+    g.fillStyle = this.opts.night ? '#14191d' : '#454c50';
     g.fillRect(0, 0, this.w, this.h);
     if (this.grass) {
       const q = s / this.gs / this.dpr;
-      g.drawImage(this.grass, up ? X(L, 0) - 5 * s : X(0, 0) - 5 * s, up ? Y(L, 0) - 5 * s : Y(0, 0) - 5 * s, this.grass.width * q, this.grass.height * q);
+      g.drawImage(this.grass, up ? X(L, 0) - M * s : X(0, 0) - M * s, up ? Y(L, 0) - M * s : Y(0, 0) - M * s, this.grass.width * q, this.grass.height * q);
     }
     this.goals(n);
 
@@ -396,15 +492,32 @@ export class BoardView {
     };
     const live = !a.dead && this.cam !== 'orbit';
 
-    /* --- línea defensiva y fuera de juego --- */
-    if (this.show.lines && this.cam !== 'orbit') {
+    /* --- la defensa unida: cuando te atacan (o siempre, o nunca) --- */
+    if (this.cam !== 'orbit') {
       const def = (1 - a.poss) as 0 | 1;
-      this.offA += ((live && a.off > 0.5 && a.off < L - 0.5 && Math.abs(a.off - m.absX(a.poss, L)) < 62 ? 1 : 0) - this.offA) * (snap ? 1 : 1 - Math.exp(-real * 5));
       for (const t of [0, 1] as const) {
+        const near = Math.abs(this.bx - m.absX(t, 0)) < 58;
+        const on = live && (this.show.back === 'si' ? true : this.show.back === 'def' && t === this.opts.me && t === def && near);
+        this.backA[t]! += ((on ? 1 : 0) - this.backA[t]!) * (snap ? 1 : 1 - Math.exp(-real * 3));
+        if (this.backA[t]! < 0.03) continue;
         const back = vis.filter((k) => m.P[k]!.team === t && ['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(m.P[k]!.pos)).map((k) => this.chips[k]!).sort((p, q) => p.y - q.y);
-        if (back.length > 2 && live) path(back.map((c) => [c.x, c.y]), Math.max(1.6, s * 0.36), col(t), t === def ? 0.5 : 0.2);
+        if (back.length > 2) path(back.map((c) => [c.x, c.y]), Math.max(1.6, s * 0.34), col(t), (t === def ? 0.5 : 0.24) * this.backA[t]!);
       }
-      if (this.offA > 0.03 && a.off > 0.5 && a.off < L - 0.5) path([[a.off, 0], [a.off, W]], 1.3, '#ffe45c', 0.6 * this.offA, [6, 6]);
+      /* --- fuera de juego: solo si el pase va a uno que está adelantado --- */
+      const F = a.fl;
+      if (F && F.outcome === 'offside' && F.to >= 0 && this.offs?.fl !== F) this.offs = { x: a.off, pid: F.to, until: this.time + 2.6, fl: F };
+      const show = !!this.offs && this.show.offside && this.time < this.offs.until;
+      this.offA += ((show ? 1 : 0) - this.offA) * (snap ? 1 : 1 - Math.exp(-real * 7));
+      if (this.offs && this.offA > 0.03) {
+        const c = this.chips[this.offs.pid]!, ahead = m.dir(m.P[this.offs.pid]!.team);
+        g.globalAlpha = 0.16 * this.offA;
+        g.fillStyle = '#ffe45c';
+        const x1 = this.offs.x, x2 = x1 + ahead * Math.max(1.5, (c.x - x1) * ahead + 1);
+        g.beginPath(); g.moveTo(X(x1, 0), Y(x1, 0)); g.lineTo(X(x2, 0), Y(x2, 0)); g.lineTo(X(x2, W), Y(x2, W)); g.lineTo(X(x1, W), Y(x1, W)); g.fill();
+        g.globalAlpha = 1;
+        path([[x1, 0], [x1, W]], 2, '#ffe45c', 0.9 * this.offA, [7, 5]);
+        g.globalAlpha = this.offA; g.strokeStyle = '#ffe45c'; g.lineWidth = 2.4; g.beginPath(); g.arc(X(c.x + c.ox, c.y + c.oy), Y(c.x + c.ox, c.y + c.oy), R + 5, 0, 7); g.stroke(); g.globalAlpha = 1;
+      }
     }
 
     /* --- desmarques --- */
@@ -539,29 +652,30 @@ export class BoardView {
       const gx = d ? L : 0, dir = d ? 1 : -1;
       const k = n - this.net[d]!, shake = k >= 0 && k < 14 ? Math.sin(k * 2.2) * Math.exp(-k * 0.28) * 0.7 : 0;
       const P = (x: number, y: number) => [this.X(gx + dir * x, W / 2 + y), this.Y(gx + dir * x, W / 2 + y)] as [number, number];
-      const back = 2 + shake;
+      const back = 2.3 + shake;
       const c = [P(0, -3.66), P(back, -3.4), P(back, 3.4), P(0, 3.66)];
-      g.fillStyle = 'rgba(255,255,255,0.14)';
+      g.fillStyle = 'rgba(12,22,16,0.34)';
       g.beginPath(); c.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.fill();
-      g.strokeStyle = 'rgba(255,255,255,0.35)';
-      g.lineWidth = 0.7;
+      g.strokeStyle = 'rgba(255,255,255,0.6)';
+      g.lineWidth = 0.8;
       g.beginPath();
       for (let i = 1; i < 9; i++) { const y = -3.6 + i * 0.8; g.moveTo(...P(0, y)); g.lineTo(...P(back + shake * Math.sin(i), y * 0.94)); }
       for (let i = 1; i < 3; i++) { g.moveTo(...P(i * 0.7, -3.55)); g.lineTo(...P(i * 0.7, 3.55)); }
       g.stroke();
       g.strokeStyle = '#ffffff';
-      g.lineWidth = Math.max(2, s * 0.32);
+      g.lineWidth = Math.max(3, s * 0.46);
       g.lineCap = 'round';
       g.beginPath(); g.moveTo(...P(0, -3.66)); g.lineTo(...P(0, 3.66)); g.stroke();
-      g.lineWidth = Math.max(1, s * 0.16);
+      g.lineWidth = Math.max(1.5, s * 0.22);
       g.beginPath(); c.forEach((p, i) => (i ? g.lineTo(...p) : g.moveTo(...p))); g.stroke();
+      for (const q of [-3.66, 3.66]) { const [px, py] = P(0, q); g.fillStyle = '#ffffff'; g.strokeStyle = 'rgba(0,0,0,0.45)'; g.lineWidth = 1; g.beginPath(); g.arc(px, py, Math.max(2.6, s * 0.36), 0, 7); g.fill(); g.stroke(); }
     }
   }
 
   private chip(k: number, R: number, n: number) {
     const g = this.g, c = this.chips[k]!, p = this.match.P[k]!;
     const up = this.cam === 'topup';
-    let jump = 0, lx = 0, ly = 0, sq = 0, down = 0, party = 0;
+    let jump = 0, lx = 0, ly = 0, down = 0, party = 0;
     for (const a of this.acts) {
       if (a.pid !== k) continue;
       const t = (n - a.n0) * STEP;
@@ -570,7 +684,7 @@ export class BoardView {
       if (a.kind === 'kick' || a.kind === 'throw') { const w = bell(0.3) * 0.7; lx += a.dx * w; ly += a.dy * w; }
       if (a.kind === 'head') jump = Math.max(jump, bell(0.7));
       if (a.kind === 'catch') jump = Math.max(jump, bell(0.5) * 0.5);
-      if (a.kind === 'dive' || a.kind === 'slide') { const w = Math.min(1, t / 0.2) * (t < 0.8 ? 1 : Math.max(0, 1 - (t - 0.8) / 0.5)); sq = Math.max(sq, w); lx += a.dx * w * 0.5; ly += a.dy * w * 0.5; }
+      if (a.kind === 'dive' || a.kind === 'slide') { const w = Math.min(1, t / 0.2) * (t < 0.8 ? 1 : Math.max(0, 1 - (t - 0.8) / 0.5)); lx += a.dx * w * 0.6; ly += a.dy * w * 0.6; }
       if (a.kind === 'fall') down = Math.max(down, t < 0.15 ? t / 0.15 : t < Math.max(1.4, a.dur * STEP) ? 1 : 0);
       if (a.kind === 'celebrate' && t < a.dur * STEP) party = 1;
     }
@@ -581,7 +695,7 @@ export class BoardView {
     // sombra
     g.fillStyle = 'rgba(0,0,0,0.30)';
     g.beginPath();
-    g.ellipse(x + 1.5 + jump * 4, y + 2.5 + jump * R * 0.95, R * (1 + sq * 0.2), R * 0.96, 0, 0, 7);
+    g.ellipse(x + 1.5 + jump * 4, y + 2.5 + jump * R * 0.95, R, R * 0.96, 0, 0, 7);
     g.fill();
     // hacia dónde mira
     const an = up ? c.head - Math.PI / 2 : c.head;
@@ -601,10 +715,9 @@ export class BoardView {
     g.beginPath();
     g.moveTo(R + 4.6, 0); g.lineTo(R - 1, -R * 0.42); g.lineTo(R - 1, R * 0.42);
     g.fill();
-    if (sq > 0.02) g.scale(1 + sq * 0.3, 1 - sq * 0.16);
     g.rotate(-an);
     if (down) g.globalAlpha = 1 - down * 0.45;
-    const sp = this.sprite(k, R), q = (sp.width / this.dpr) * z;
+    const sp = this.sprite(k, R), q = (sp.width / this.dpr) * z * (R / Math.ceil(R));
     g.drawImage(sp, -q / 2, -q / 2, q, q);
     g.globalAlpha = 1;
     if (p.yellow > 0 && !p.sentOff) { g.fillStyle = '#ffd400'; g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 0.8; g.fillRect(R * 0.55, -R * 1.12, R * 0.42, R * 0.6); g.strokeRect(R * 0.55, -R * 1.12, R * 0.42, R * 0.6); }

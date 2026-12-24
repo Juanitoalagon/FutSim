@@ -11,7 +11,7 @@ import * as G from '../core/game';
 import * as Q from '../core/queries';
 import * as M from '../core/market';
 import { importPlayers, parseImportFile } from '../core/importer';
-import { refreshKits } from '../core/kitfix';
+import { mendNames, refreshKits } from '../core/kitfix';
 import { buildEurope } from '../core/europe';
 import { addNews } from '../core/news';
 import { euroSpots, getWorld } from '../core/worldcfg';
@@ -61,6 +61,7 @@ function openMain(bytes?: Uint8Array) {
     try {
       transaction(db, () => {
         refreshKits(db);
+        mendNames(db);
         if (u.real_data) fitWages(db);
         // Europa: esta misma temporada si aún no ha llegado su primera jornada; si no, a partir de la siguiente
         const has = db.rows('SELECT 1 FROM fixture WHERE season = ? AND comp_id = 10 LIMIT 1', [u.season]).length > 0;
@@ -268,6 +269,8 @@ const ops: Record<string, (a: any) => unknown> = {
   loanIn: (a: { pid: number }) => M.loanIn(db, a.pid),
   news: () => Q.news(db),
   search: (a: Parameters<typeof Q.searchPlayers>[1]) => Q.searchPlayers(db, a),
+  recommended: () => Q.recommended(db),
+  money: () => Q.moneyOf(db),
   offers: () => Q.offers(db),
   transfers: () => Q.transfers(db),
   clubInfo: (a: { id: number }) => Q.clubInfo(db, a.id),

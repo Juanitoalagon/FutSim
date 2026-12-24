@@ -1,5 +1,5 @@
 /** Consultas para las pantallas. */
-import { ATTR_KEYS, POS_ORDER, type Pos, cardStats } from './attributes';
+import { ATTR_KEYS, POS_ES, POS_ORDER, type Pos, cardStats } from './attributes';
 import { compName, getWorld } from './worldcfg';
 import { type CoachRow, coachFee, coachOf, coachOverall } from './coach';
 import { askingFee, interest, loanSuitors, loanTerms, releaseCost, renewDemand, wageDemand, wagesOf } from './market';
@@ -8,7 +8,7 @@ import { cupoOf } from './names';
 import { type Db, getSetting } from './schema';
 import { boardObjective } from './objective';
 import { type FixtureRow, type PlayerRow, getClub, getUniverse, kitsOf, posList, readyTactic, standings, toSquad } from './season';
-import { styleText, zoneMap, aiTactic } from './tactics';
+import { type Tactic, knowsPos, placeValue, slotPos, styleText, zoneMap, aiTactic } from './tactics';
 import { CUP_ROUND_NAME, attrsOf, dayLabel, windowOpen } from './world';
 
 const compCache = new WeakMap<object, Map<number, string>>();
@@ -219,6 +219,7 @@ export function playerDetail(db: Db, pid: number) {
     suitors: mine && windowOpen(u.day) ? loanSuitors(db, p.id) : [],
     window: windowOpen(u.day),
     season: u.season,
+    money: u.user_club_id ? moneyOf(db) : null,
   };
 }
 
@@ -349,6 +350,77 @@ export function searchPlayers(db: Db, q: { text?: string; pos?: string[]; minOvr
     [...bind, q.limit ?? 150],
   );
   return rows.map((p) => ({ id: p.id, short: p.short, name: p.name, pos: posList(p.positions)[0]!, height: p.height, positions: posList(p.positions), age: u.season - p.birth_year, ovr: p.ovr, pot: p.pot, value: p.value, wage: p.wage, club: p.club, nat: p.nationality, cupo: cupoOf(p.nationality), contract: p.contract_end, listed: !!p.listed, card: cardStats(attrsOf(p)) }));
+}
+
+/** Lo que tienes para fichar: traspasos y sueldos. */
+export function moneyOf(db: Db) {
+  const u = getUniverse(db)!;
+  const c = getClub(db, u.user_club_id!);
+  const wages = wagesOf(db, c.id);
+  return { budget: c.budget, wages, wageBudget: c.wage_budget, wageRoom: Math.max(0, Math.round(c.wage_budget * 1.08 - wages)), window: windowOpen(u.day) };
+}
+
+/**
+ * A quién ficharías: mira qué puestos de tu dibujo van más flojos (o sin recambio, o con gente mayor o que acaba
+ * contrato) y busca a quien los mejora, puedes pagar y querría venir.
+ */
+export function recommended(db: Db) {
+  const u = getUniverse(db)!;
+  const me = u.user_club_id!;
+  const cash = moneyOf(db);
+  const rows = db.rows<PlayerRow>('SELECT * FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [me]);
+  const sq = rows.map((r) => ({ r, s: { ...toSquad(r), condition: 100, available: true } }));
+  const tac = JSON.parse((getClub(db, me) as unknown as { tactic: string | null }).tactic ?? 'null') as Tactic | null;
+  const slots = (tac ?? aiTactic(sq.map((x) => x.s))).slots;
+  // por puesto: cuántos hacen falta, quién lo cubre y cómo
+  const need = new Map<Pos, number>();
+  for (const s of slots) { const q = slotPos(s); need.set(q, (need.get(q) ?? 0) + 1); }
+  const seat = new Map<number, Pos>();
+  for (const s of slots) if (s.pid !== null) seat.set(s.pid, slotPos(s));
+  const val = (s: (typeof sq)[number]['s'], q: Pos) => Math.round(placeValue(s, q));
+  const xi = slots.map((s) => sq.find((x) => x.r.id === s.pid)).filter((x) => !!x);
+  const mean = xi.length ? xi.reduce((t, x) => t + val(x!.s, seat.get(x!.r.id)!), 0) / xi.length : 70;
+  const spots = [...need].map(([q, n]) => {
+    const own = sq.filter((x) => seat.get(x.r.id) === q).sort((a, b) => val(a.s, q) - val(b.s, q));
+    const worst = own[0];
+    const v = worst ? val(worst.s, q) : 40;
+    // el recambio: alguien que sepa jugar ahí y no sea titular en otro sitio
+    const back = sq.filter((x) => !seat.has(x.r.id) && knowsPos(x.s.positions, q)).sort((a, b) => val(b.s, q) - val(a.s, q));
+    const sub = back[n - 1] ?? null;
+    const subV = sub ? val(sub.s, q) : 0;
+    const age = worst ? u.season - worst.r.birth_year : 0;
+    const starter = Math.max(0, mean - v) + (age >= 32 ? 3 : 0) + (worst && worst.r.contract_end <= u.season ? 2.5 : 0);
+    const depth = sub ? Math.max(0, mean - 9 - subV) * 0.7 : 5;
+    return { q, worst, v, sub, subV, starter, depth, score: Math.max(starter * 1.2, depth), age };
+  }).sort((a, b) => b.score - a.score).slice(0, 5);
+  const seen = new Set<number>();
+  const groups = spots.map((g) => {
+    const asStarter = g.starter * 1.2 >= g.depth;
+    const floor = asStarter ? g.v + 1 : Math.max(g.subV + 2, Math.round(mean) - 12);
+    const why = !g.worst ? 'No tienes a nadie en ese puesto.' : !asStarter ? (g.sub ? `El recambio, ${g.sub.r.short}, se queda en ${g.subV}.` : `No hay recambio para ${g.worst.r.short}.`)
+      : g.age >= 32 ? `${g.worst.r.short} (${g.v}) tiene ${g.age} años.` : g.worst.r.contract_end <= u.season ? `${g.worst.r.short} (${g.v}) acaba contrato.` : `${g.worst.r.short} rinde ahí ${g.v}, por debajo del resto del once.`;
+    const pool = db.rows<PlayerRow & { club: string | null }>(
+      `SELECT p.*, c.short AS club FROM player p LEFT JOIN club c ON c.id = p.club_id WHERE p.retired = 0 AND COALESCE(p.club_id, -1) != ? AND p.loan_ext IS NULL AND p.loan_from IS NULL
+        AND (',' || p.positions || ',') LIKE ? AND p.ovr >= ? AND p.value <= ? ORDER BY p.ovr DESC LIMIT 160`,
+      [me, `%,${g.q},%`, floor - 3, cash.budget * 1.3 + 1],
+    );
+    const list = pool.map((p) => {
+      const v = Math.round(placeValue(toSquad(p), g.q));
+      return { p, v };
+    }).filter((x) => x.v >= floor && !seen.has(x.p.id) && interest(db, x.p, me).ok).map((x) => {
+      const fee = askingFee(db, x.p), wage = wageDemand(db, x.p, me), age = u.season - x.p.birth_year;
+      const grow = Math.max(0, x.p.pot - x.p.ovr);
+      // mejora, futuro y precio en proporción a lo que tienes
+      const sc = (x.v - floor) * 1.1 + Math.min(8, grow) * (age <= 23 ? 0.6 : 0.25) - Math.max(0, age - 29) * 1.1 - (fee / Math.max(1, cash.budget)) * 4;
+      return { ...x, fee, wage, age, sc };
+    }).filter((x) => x.fee <= cash.budget && x.wage <= cash.wageRoom).sort((a, b) => b.sc - a.sc).slice(0, 4);
+    for (const x of list) seen.add(x.p.id);
+    return {
+      pos: g.q, why, starter: asStarter,
+      list: list.map((x) => ({ id: x.p.id, short: x.p.short, club: x.p.club ?? 'Libre', age: x.age, ovr: x.p.ovr, pot: x.p.pot, v: x.v, fee: x.fee, wage: x.wage, cupo: cupoOf(x.p.nationality), positions: posList(x.p.positions), plus: x.v - (asStarter ? g.v : g.subV) })),
+    };
+  });
+  return { groups, money: cash, mean: Math.round(mean), names: POS_ES };
 }
 
 export function offers(db: Db) {

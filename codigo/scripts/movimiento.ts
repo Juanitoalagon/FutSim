@@ -30,7 +30,7 @@ for (const f of fx) {
       const q = H.get(p.i);
       const v = Math.hypot(p.vx, p.vy);
       n++; dist += v * 0.2;
-      const u = (m as any).urg[p.i], md = m.owner === p.i ? 'balón' : u > 0 ? (p.ch ? 'presión' : p.run > 0 ? 'desmarque' : 'recibe') : p.team === m.possTeam ? 'coloca-ataque' : 'coloca-defensa';
+      const md = p.job || '—';
       const q0 = (modo[md] ??= [0, 0]); q0[0]++; q0[1] += v;
       band[v < 2 ? 0 : v < 4 ? 1 : v < 5.5 ? 2 : v < 7 ? 3 : 4]!++;
       const h = q?.h ?? [];

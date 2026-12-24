@@ -9,7 +9,7 @@ import { CLUBS, LOWER_CLUBS, type ClubDef, type Kit } from './clubs';
 import { type CoachStyle, coachOverall, coachWage, genCoachRatings, insertCoach, seedFreeCoaches, styleFromEa } from './coach';
 import { genPlayer, genSquad, marketWage } from './generate';
 import { nationCode, norm } from './importer';
-import { knownKit } from './kitfix';
+import { knownKit, mendName } from './kitfix';
 import { Rng } from './rng';
 import { type Db, getSetting, setSetting, transaction } from './schema';
 import { fillSquad } from './season';
@@ -146,6 +146,7 @@ export function parseSquadsFile(text: string): SquadsFile {
     throw new Error('El archivo no es un JSON válido.');
   }
   if (!d || d.format !== 'futsim-squads' || !Array.isArray(d.clubs) || !Array.isArray(d.players)) throw new Error('No es un archivo de plantillas de FutSim (falta «format: futsim-squads»).');
+  for (const p of d.players) for (const k of ['name', 'full'] as const) { const q = p as unknown as Record<string, unknown>; if (typeof q[k] === 'string') q[k] = mendName(q[k] as string); }
   d.clubs = fixClubs(d.clubs).filter((c) => !c.women && c.name && c.league);
   return d;
 }

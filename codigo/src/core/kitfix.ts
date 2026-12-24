@@ -37,6 +37,16 @@ export function knownKit(name: string): Kit | null {
   const r = MAP.get(norm(name));
   return r ? { shirt: r[1], shirt2: r[2], shorts: r[3], socks: r[1], pattern: r[4] } : null;
 }
+/** Letras rumanas que llegaron rotas en los datos («?» en medio del nombre): ț ante «iu» y ș en lo demás. */
+export function mendName(s: string): string {
+  return s.replace(/(\p{L})\?(?=\p{L})/gu, (_, a: string, i: number, all: string) => a + (/^iu/i.test(all.slice(i + 2)) ? 'ț' : 'ș'));
+}
+export function mendNames(db: Db) {
+  for (const p of db.rows<{ id: number; name: string; short: string }>("SELECT id, name, short FROM player WHERE name LIKE '%?%' OR short LIKE '%?%'")) {
+    const n = mendName(p.name), sh = mendName(p.short);
+    if (n !== p.name || sh !== p.short) db.exec('UPDATE player SET name = ?, short = ? WHERE id = ?', [n, sh, p.id]);
+  }
+}
 /** Partidas creadas antes de la 1.3: pone al día las camisetas de los clubes extranjeros. */
 export function refreshKits(db: Db) {
   for (const c of db.rows<{ id: number; name: string; kits: string }>("SELECT id, name, kits FROM club WHERE country IS NOT NULL AND country != 'Spain'")) {

@@ -1,10 +1,10 @@
 // Calibración con plantillas reales: partidos entre clubes de 1.ª con los datos importados.
-// uso: scripts/run.sh scripts/realcalib.ts <archivo.json> [N] [compress] [xgScale] [defPressure]
+// uso: scripts/run.sh scripts/realcalib.ts <archivo.json> [N] [compress] [xgScale] [json TUNE/MOVE] [país] [forma del día]
 import { readFileSync } from 'node:fs';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { wrapDb } from '../src/db/adapter';
 import { migrate } from '../src/core/schema';
-import { simulateMatch, setCompress, setXgScale, setDefPressure, setCalibration, setDayForm, setMark, setShare, MOVE } from '../src/core/engine';
+import { simulateMatch, setCompress, setXgScale, setCalibration, setDayForm, TUNE, MOVE } from '../src/core/engine';
 setCalibration('real');
 import { createRealUniverse, parseSquadsFile } from '../src/core/realworld';
 import { teamsFor, type FixtureRow } from '../src/core/season';
@@ -17,11 +17,8 @@ createRealUniverse(db, data, 4242, { country: process.argv[7] ?? 'Spain' });
 const N = Number(process.argv[3] ?? 120);
 if (process.argv[4]) setCompress(Number(process.argv[4]));
 if (process.argv[5]) setXgScale(Number(process.argv[5]));
-if (process.argv[6]) setDefPressure(Number(process.argv[6]));
+{ const o = JSON.parse(process.argv[6] || '{}'); for (const k in o) if (k in TUNE) (TUNE as any)[k] = o[k]; else (MOVE as any)[k] = o[k]; }
 if (process.argv[8]) setDayForm(Number(process.argv[8]));
-if (process.argv[9]) setMark(Number(process.argv[9]), Number(process.argv[10]));
-if (process.argv[11]) setShare(Number(process.argv[11]), Number(process.argv[12]));
-if (process.argv[13]) Object.assign(MOVE, JSON.parse(process.argv[13]));
 const fx = db.rows<FixtureRow>('SELECT * FROM fixture WHERE comp_id = 1 ORDER BY id LIMIT ?', [N]);
 const lv = new Map(db.rows<{ id: number; level: number; short: string }>('SELECT id, level, short FROM club').map((c) => [c.id, c]));
 let goals = 0, hw = 0, dr = 0, aw = 0, shots = 0, xg = 0, head = 0, fav = 0, favN = 0;
