@@ -38,9 +38,6 @@ export function call<T>(op: string, args?: unknown): Promise<T> {
     worker.postMessage({ id, op, args });
   });
 }
-export function cancelLoad(): void {
-  worker.postMessage({ op: 'cancel' });
-}
 export function setProgressListener(fn: ((p: LoadProgress) => void) | null): void {
   onProgress = fn;
 }

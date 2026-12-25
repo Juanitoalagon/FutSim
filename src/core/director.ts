@@ -61,7 +61,7 @@ export class Scout {
         if (n - this.peakAt > 8 * S) this.peak = n;
         this.peakAt = n;
       } else if (this.peak && n - this.peakAt > 2 * S) {
-        if (this.peak - this.lastShot > 6 * S && n - this.lastShot > 6 * S) this.add('attack', this.peak - 5 * S, this.peakAt + 2 * S, 0.8 + Math.min(0.6, (this.peakAt - this.peak) / 40), m.dangerTeam);
+        if (this.peak - this.lastShot > 6 * S && n - this.lastShot > 6 * S) this.add('attack', Math.max(this.restart - S, this.peak - 7 * S), this.peakAt + 2.5 * S, 0.5 + Math.min(0.5, (this.peakAt - this.peak) / 50), m.dangerTeam);
         this.peak = 0;
       }
       if (m.finished || m.half !== this.half) {
@@ -78,9 +78,10 @@ export class Scout {
 
   private note(kind: EvKind, n: number, team: 0 | 1 | -1, xg: number) {
     // la jugada empieza en el robo o en el saque, sin pasarse de larga
-    const start = Math.max(n - 13 * S, Math.min(n - 6 * S, Math.max(this.poss, this.restart) - 1.5 * S));
+// y nunca antes de que se reanude el juego: los parones no se enseñan
+    const start = Math.max(n - 26 * S, Math.min(n - 6 * S, Math.max(Math.min(n - 13 * S, this.poss - 2 * S), this.restart - S)));
     switch (kind) {
-      case 'goal': this.lastShot = n; return this.add(kind, Math.max(n - 13 * S, Math.min(start, n - 7 * S)), n + 6 * S, 100, team);
+      case 'goal': this.lastShot = n; return this.add(kind, start, n + 6 * S, 100, team);
       case 'red': return this.add(kind, n - 6 * S, n + 4 * S, 60, team);
       case 'penalty': return this.add(kind, n - 7 * S, n + 3 * S, 50, team);
       case 'pen_miss': this.lastShot = n; return this.add(kind, n - 4 * S, n + 5 * S, 90, team);

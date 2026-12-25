@@ -127,12 +127,12 @@ export const SQUAD_TEMPLATE: [Pos, number][] = [
   ['ST', 1], ['ST', -4], ['ST', -10],
 ];
 
-export function genSquad(rng: Rng, level: number, season: number, used: Set<string>, spanishBias = 1): GenPlayer[] {
+export function genSquad(rng: Rng, level: number, season: number, used: Set<string>, spanishBias = 1, home?: string): GenPlayer[] {
   return SQUAD_TEMPLATE.map(([pos, off]) => {
     const young = off <= -9;
     const age = young ? rng.int(18, 21) : off <= -5 ? rng.int(20, 33) : rng.int(22, 33);
     const t = level + off + (rng.next() - 0.5) * 4 - (pos === 'GK' && off < 0 ? 2 : 0);
-    return genPlayer(rng, pos, t, age, season, used, pickNationality(rng, spanishBias));
+    return genPlayer(rng, pos, t, age, season, used, home ? (rng.chance(0.55) ? home : pickNationality(rng, 0.15)) : pickNationality(rng, spanishBias));
   });
 }
 

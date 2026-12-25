@@ -9,10 +9,13 @@ import { CLUBS, LOWER_CLUBS, type ClubDef, type Kit } from './clubs';
 import { type CoachStyle, coachOverall, coachWage, genCoachRatings, insertCoach, seedFreeCoaches, styleFromEa } from './coach';
 import { genPlayer, genSquad, marketWage } from './generate';
 import { nationCode, norm } from './importer';
+import { knownKit, mendName } from './kitfix';
 import { Rng } from './rng';
 import { type Db, getSetting, setSetting, transaction } from './schema';
 import { fillSquad } from './season';
 import { START_YEAR, assignShirts, buildFixtures, insertPlayer, wageBudgetFor, wipeWorld } from './world';
+import { buildEurope } from './europe';
+import { storeXIs } from './realxi';
 import { countryEs, leagueBaseName, setWorld, worldFor } from './worldcfg';
 
 /* ---------------- formato del archivo ---------------- */
@@ -74,6 +77,9 @@ export interface SqPlayer {
   playstyles?: string[];
   playstylesPlus?: string[];
   wr?: string;
+  personality?: string;
+  temper?: string;
+  clause?: number | null;
 }
 export interface SquadsFile {
   format: 'futsim-squads';
@@ -144,6 +150,7 @@ export function parseSquadsFile(text: string): SquadsFile {
     throw new Error('El archivo no es un JSON válido.');
   }
   if (!d || d.format !== 'futsim-squads' || !Array.isArray(d.clubs) || !Array.isArray(d.players)) throw new Error('No es un archivo de plantillas de FutSim (falta «format: futsim-squads»).');
+  for (const p of d.players) for (const k of ['name', 'full'] as const) { const q = p as unknown as Record<string, unknown>; if (typeof q[k] === 'string') q[k] = mendName(q[k] as string); }
   d.clubs = fixClubs(d.clubs).filter((c) => !c.women && c.name && c.league);
   return d;
 }
@@ -310,7 +317,7 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
       const us = usedShort.get(cid) ?? usedShort.set(cid, new Set()).get(cid)!;
       const short = def?.short && !us.has(def.short) ? (us.add(def.short), def.short) : shortCode(c.name, us);
       const lvl = c.ovr ?? 65;
-      const home = def?.home ?? kitFrom(c.kits?.home, c.kitRgb) ?? { shirt: '#dddddd', shirt2: '#333333', shorts: '#333333', socks: '#dddddd', pattern: 'solid' as const };
+      const home = def?.home ?? knownKit(c.name) ?? kitFrom(c.kits?.home, c.kitRgb) ?? { shirt: '#dddddd', shirt2: '#333333', shorts: '#333333', socks: '#dddddd', pattern: 'solid' as const };
       const away = def?.away ?? kitFrom(c.kits?.away ?? c.kits?.third, null) ?? { shirt: '#222222', shirt2: '#eeeeee', shorts: '#222222', socks: '#222222', pattern: 'solid' as const };
       const style: CoachStyle = styleFromEa(c);
       const tier = cid === 1 ? 1 : 2;
@@ -339,7 +346,7 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
 
     // jugadores
     const levelOf = new Map(clubs.map((c) => [dbClub.get(c.id)!, c.ovr ?? 65]));
-    const cols = ['name', 'short', 'birth_year', 'nationality', 'height', 'weight', 'foot', 'weak_foot', 'skill_moves', 'positions', 'ovr', 'pot', 'value', 'wage', 'contract_end', 'club_id', 'shirt', 'origin', 'source', 'ext_id', 'face', 'styles', 'roles', 'loan_from', 'loan_ext', 'work_rate', ...ATTR_KEYS];
+    const cols = ['name', 'short', 'birth_year', 'nationality', 'height', 'weight', 'foot', 'weak_foot', 'skill_moves', 'positions', 'ovr', 'pot', 'value', 'wage', 'contract_end', 'club_id', 'shirt', 'origin', 'source', 'ext_id', 'face', 'styles', 'roles', 'loan_from', 'loan_ext', 'work_rate', 'persona', ...ATTR_KEYS];
     const ins = db.prepare(`INSERT INTO player (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
     const seen = new Set<number>();
     const prng = new Rng(seed ^ 0x9e37);
@@ -369,13 +376,14 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
       }
       ins.run([
         full, short, S - age, nationCode(p.nationality ?? p.nation), p.height ?? 180, p.weight ?? 75, foot, p.wf ?? 3, p.sm ?? 2,
-        positions.join(','), ovr, Math.max(ovr, p.pot ?? ovr), p.value ?? 0, wage, Math.max(S, p.until ?? S + 2), clubId, p.number ?? null, 'real', d.source ?? 'archivo', String(p.id),
+        positions.join(','), ovr, Math.max(ovr, p.pot ?? ovr), p.value ?? 0, wage, Math.max(S, (p.until ?? S + 3) - 1), clubId, p.number ?? null, 'real', d.source ?? 'archivo', String(p.id),
         Math.floor(prng.next() * 1e9), styles.length ? JSON.stringify(styles) : null, p.roles?.length ? JSON.stringify(p.roles) : null,
-        here != null && owner != null && owner !== here ? owner : loanExt ? owner : null, loanExt, p.wr ?? null, ...ATTR_KEYS.map((k) => attrs[k]),
+        here != null && owner != null && owner !== here ? owner : loanExt ? owner : null, loanExt, p.wr ?? null, [p.personality, p.temper].filter(Boolean).join('|') || null, ...ATTR_KEYS.map((k) => attrs[k]),
       ]);
       nPlayers++;
     }
     ins.finalize();
+    storeXIs(db, clubs);
     // valores de mercado que falten
     db.exec("UPDATE player SET value = 10000 WHERE value IS NULL OR value <= 0");
 
@@ -414,9 +422,11 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
       }
     }
     recomputeLevels(db);
+    fitWages(db);
     for (const c of db.rows<{ id: number }>('SELECT DISTINCT club_id AS id FROM player WHERE club_id IS NOT NULL AND shirt IS NULL')) assignShirts(db, c.id);
     setSetting(db, 'revision', String(Number(getSetting(db, 'revision') ?? '0') + 1));
     buildFixtures(db, S, seed);
+    buildEurope(db, S, seed, null);
   });
   return { clubs: clubs.length, players: nPlayers, estimated, generated };
 }
@@ -425,6 +435,11 @@ function makeCoachName(rng: Rng, nat: string): string {
   // nombres inventados (no se usan nombres reales salvo los del archivo)
   const g = genPlayer(rng, 'CM', 60, 45, START_YEAR, new Set(), nat);
   return g.name;
+}
+
+/** Un club que ya paga más de lo que diría su nivel tiene, al menos, ese límite salarial (si no, no podrías ni renovar). */
+export function fitWages(db: Db) {
+  db.exec('UPDATE club SET wage_budget = MAX(wage_budget, COALESCE((SELECT CAST(SUM(wage) * 1.06 AS INTEGER) FROM player WHERE club_id = club.id AND retired = 0 AND loan_ext IS NULL), 0)) WHERE comp_id != 5');
 }
 
 /** Nivel de cada club = media de sus 14 mejores jugadores disponibles. */

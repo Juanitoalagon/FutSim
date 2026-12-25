@@ -36,7 +36,7 @@ ordenador con cualquier visor de SQLite, y un manifiesto con la versión y las
 sumas de verificación.
 `;
 
-export async function buildSave(dbBytes: Uint8Array, info: ManifestInput): Promise<Uint8Array> {
+export async function buildSave(dbBytes: Uint8Array, info: ManifestInput, level: 1 | 6 = 6): Promise<Uint8Array> {
   const manifest: Manifest = {
     format: FORMAT_VERSION,
     appVersion: APP_VERSION,
@@ -50,7 +50,7 @@ export async function buildSave(dbBytes: Uint8Array, info: ManifestInput): Promi
       'universe.sqlite': dbBytes,
       'README.txt': strToU8(README),
     },
-    { level: 6 },
+    { level },
   );
 }
 

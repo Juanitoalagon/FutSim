@@ -79,6 +79,10 @@ const PRESETS: Record<string, Preset> = {
 export function leagueBaseName(name: string, country: string): string {
   return name.replace(/\s*\(\d\)\s*$/, '').replace(new RegExp('^' + country.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+'), '').trim() || name;
 }
+/** Plazas europeas de un país: [Champions, Europa League, Conference]. */
+export function euroSpots(country: string): [number, number, number] {
+  return PRESETS[country]?.euro ?? [0, 0, 0];
+}
 export function countryEs(country: string): string {
   return PRESETS[country]?.es ?? country;
 }

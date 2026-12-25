@@ -4,6 +4,7 @@ import { call } from '../db/client';
 import type { Kit } from '../core/clubs';
 import { POS_ES, type Pos } from '../core/attributes';
 import { COUNTRY_ES } from '../core/names';
+import { useBack } from './back';
 
 export const f0 = (x: number | null | undefined) => (x === null || x === undefined || !Number.isFinite(x) ? '—' : Math.round(x).toLocaleString('es-ES'));
 export const f1 = (x: number | null | undefined) => (x === null || x === undefined || !Number.isFinite(x) ? '—' : x.toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
@@ -174,6 +175,18 @@ export function Table<R>({ cols, rows, rowKey, onRow, highlight, defaultSort, id
   );
 }
 
+/** Ventana sobre la pantalla (se cierra tocando fuera o con el botón de volver). */
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useBack(1, onClose);
+  return (
+    <div className="modal" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <h3>{title}</h3>
+        {children}
+      </div>
+    </div>
+  );
+}
 export function Back({ onBack, label = 'Volver' }: { onBack: () => void; label?: string }) {
   return <button className="back" onClick={onBack}>‹ {label}</button>;
 }
@@ -199,7 +212,7 @@ export function PosTag({ p }: { p: string }) {
   return <span className={`postag ${line}`}>{posEs(p)}</span>;
 }
 export function Cupo({ c }: { c: 'NAC' | 'COM' | 'EXT' }) {
-  return <span className={`cupo ${c.toLowerCase()}`} title={c === 'EXT' ? 'Extracomunitario: máximo 3 convocados' : c === 'COM' ? 'Comunitario' : 'Español'}>{c}</span>;
+  return <span className={`cupo ${c.toLowerCase()}`} title={c === 'EXT' ? 'Extracomunitario' : c === 'COM' ? 'Comunitario' : 'Español'}>{c}</span>;
 }
 export function Rating({ v }: { v: number | null | undefined }) {
   if (v === null || v === undefined || !Number.isFinite(v)) return <span className="muted">—</span>;
@@ -233,6 +246,12 @@ export function Shirt({ kit, size = 26, num }: { kit: Kit; size?: number; num?: 
     </svg>
   );
 }
+/** Color del club para barras y gráficos: el negro se aclara para que se vea también con el tema oscuro. */
+export function barColor(hex: string): string {
+  const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const l = v[0]! * 0.299 + v[1]! * 0.587 + v[2]! * 0.114;
+  return l < 48 ? '#7d8a98' : l > 235 ? '#d5dbd8' : hex;
+}
 export function contrast(hex: string): string {
   const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
   return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
@@ -253,6 +272,7 @@ export type Nav = {
 };
 
 export function Confirm({ text, onYes, onNo, yes = 'Sí', no = 'Cancelar' }: { text: string; onYes: () => void; onNo: () => void; yes?: string; no?: string }) {
+  useBack(1, onNo);
   return (
     <div className="modal" onClick={onNo}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>

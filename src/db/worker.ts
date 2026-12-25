@@ -5,16 +5,27 @@
  */
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { buildSave, readSave } from '../core/savefile';
-import { APP_VERSION, ENGINE_VERSION, TABLES, getSetting, migrate, schemaVersion, setSetting, type Db } from '../core/schema';
+import { APP_VERSION, ENGINE_VERSION, TABLES, getSetting, migrate, schemaVersion, setSetting, transaction, type Db } from '../core/schema';
 import { getUniverse } from '../core/season';
 import * as G from '../core/game';
 import * as Q from '../core/queries';
 import * as M from '../core/market';
 import { importPlayers, parseImportFile } from '../core/importer';
-import { createRealUniverse, parseSquadsFile, summarizeSquads, type SquadsFile } from '../core/realworld';
+import { mendNames, refreshKits } from '../core/kitfix';
+import { buildEurope } from '../core/europe';
+import { addNews } from '../core/news';
+import { euroSpots, getWorld } from '../core/worldcfg';
+import { createRealUniverse, fitWages, parseSquadsFile, summarizeSquads, type SquadsFile } from '../core/realworld';
 import { hireCoach } from '../core/coach';
+import * as C from '../core/career';
+import * as F from '../core/finance';
+import { type NewClub, createClub } from '../core/myclub';
+import { storeXIs } from '../core/realxi';
+import { Rng, mixSeed } from '../core/rng';
 import { dayLabel } from '../core/world';
 import type { MatchResult } from '../core/engine';
+import type { MatchJob } from '../core/simjob';
+import { playAll } from './simpool';
 import type { Tactic } from '../core/tactics';
 import { wrapDb } from './adapter';
 import { type SlotRow, delSlot, getFile, getSlot, listSlots, putFile, putSlot } from './idb';
@@ -49,6 +60,22 @@ function openMain(bytes?: Uint8Array) {
   if (mode === 'opfs') db.rows('PRAGMA journal_mode = PERSIST');
   db.exec('PRAGMA synchronous = NORMAL');
   migrate(db);
+  // retoques a partidas de versiones anteriores
+  const u = getUniverse(db);
+  if (u && !getSetting(db, 'v13')) {
+    try {
+      transaction(db, () => {
+        refreshKits(db);
+        mendNames(db);
+        if (u.real_data) fitWages(db);
+        // Europa: esta misma temporada si aún no ha llegado su primera jornada; si no, a partir de la siguiente
+        const has = db.rows('SELECT 1 FROM fixture WHERE season = ? AND comp_id = 10 LIMIT 1', [u.season]).length > 0;
+        if (!has && u.day < 38) for (const n of buildEurope(db, u.season, u.seed, u.user_club_id)) addNews(db, 'europa', n, 'Está en Competición › Europa.');
+        else if (!has && euroSpots(getWorld(db).country)[0]) addNews(db, 'europa', 'La próxima temporada, Europa', 'Champions, Europa League y Conference empiezan el curso que viene: las plazas saldrán de cómo acabe la liga.');
+        setSetting(db, 'v13', '1');
+      });
+    } catch { /* no es imprescindible */ }
+  }
 }
 
 /* Solo una pestaña puede tener la partida abierta: la nueva se la pide a la anterior. */
@@ -105,9 +132,35 @@ async function init(): Promise<Status> {
   if (!raw) {
     starting ??= start().finally(() => { starting = null; });
     await starting;
+    await upgrade2();
     void navigator.storage?.persist?.().catch(() => {});
   }
   return status();
+}
+/** Partidas de antes de la 2.0: once real de cada club (si el archivo de plantillas sigue en el móvil), cantera y descartes. */
+async function upgrade2() {
+  const u = getUniverse(db);
+  if (!u?.user_club_id || getSetting(db, 'v20')) return;
+  try {
+    if (u.real_data && !db.rows('SELECT 1 FROM club WHERE xi IS NOT NULL LIMIT 1').length) {
+      const text = await loadBase();
+      if (text) {
+        const sq = parseSquadsFile(text);
+        transaction(db, () => {
+          storeXIs(db, sq.clubs);
+          // los contratos del archivo se leían con un año de más (los tuyos se quedan como estaban)
+          for (const p of sq.players) if (p.until && p.until > u.season) db.exec("UPDATE player SET contract_end = ? WHERE origin = 'real' AND ext_id = ? AND contract_end = ? AND COALESCE(club_id, -1) != ?", [p.until - 1, String(p.id), p.until, u.user_club_id]);
+        });
+      }
+    }
+    transaction(db, () => {
+      C.ensureAcademy(db);
+      if (!getSetting(db, 'surplus0')) { M.markSurplus(db, new Rng(mixSeed(u.seed, 31337)), u.user_club_id); setSetting(db, 'surplus0', '1'); }
+      addNews(db, 'club', 'Novedades de la versión 2', 'Cantera, entrenamiento, cansancio, economía, seguimiento de jugadores y fichajes para la próxima temporada. Lo tienes en Club y en Mercado. Antes de cada partido, tu entrenador puede prepararlo contra ese rival.');
+      setSetting(db, 'v20', '1');
+    });
+    await flushIdb();
+  } catch { /* no es imprescindible: la partida sigue igual */ }
 }
 /** En modo IndexedDB hay que copiar la partida entera después de cada operación que la cambie. */
 let flushT = 0;
@@ -143,21 +196,21 @@ async function replaceMain(bytes: Uint8Array) {
   }
 }
 
-async function exportSave(mark = true): Promise<{ bytes: Uint8Array; name: string }> {
+async function exportSave(mark = true, level: 1 | 6 = 6): Promise<{ bytes: Uint8Array; name: string }> {
   const u = getUniverse(db);
   if (!u) throw new Error('No hay partida que exportar.');
   if (mark) setSetting(db, 'lastExport', new Date().toISOString());
   const dbBytes: Uint8Array = mode === 'opfs' ? pool.exportFile(MAIN) : sqlite3.capi.sqlite3_js_db_export(raw.pointer);
   const tables: Record<string, number> = {};
   for (const t of TABLES) tables[t] = Number(db.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t}`)[0]!.n);
-  const bytes = await buildSave(dbBytes, { schemaVersion: schemaVersion(db), engineVersion: ENGINE_VERSION, universeId: u.id, universeName: u.name, revision: Number(getSetting(db, 'revision') ?? '0'), gameSeason: u.season, gameDay: u.day, tables });
+  const bytes = await buildSave(dbBytes, { schemaVersion: schemaVersion(db), engineVersion: ENGINE_VERSION, universeId: u.id, universeName: u.name, revision: Number(getSetting(db, 'revision') ?? '0'), gameSeason: u.season, gameDay: u.day, tables }, level);
   const club = u.user_club_id ? (db.rows<{ short: string }>('SELECT short FROM club WHERE id = ?', [u.user_club_id])[0]?.short ?? '') : '';
   return { bytes, name: `futsim-${club}-${u.season}-${new Date().toISOString().slice(0, 10)}.futsim` };
 }
 
 /** Copia de la partida en este dispositivo. Las automáticas se renuevan solas (quedan las 3 últimas). */
 async function saveSlot(name: string, auto: boolean): Promise<Omit<SlotRow, 'bytes'>[]> {
-  const { bytes } = await exportSave(false);
+  const { bytes } = await exportSave(false, auto ? 1 : 6);
   const u = getUniverse(db)!;
   const club = u.user_club_id ? (db.rows<{ name: string }>('SELECT name FROM club WHERE id = ?', [u.user_club_id])[0]?.name ?? '') : '';
   await putSlot({ id: `${Date.now()}`, name: name || `${club} · ${dayLabel(u.season, u.day, true)}`, at: Date.now(), auto, size: bytes.length, bytes });
@@ -193,20 +246,43 @@ async function loadBase(): Promise<string | null> {
   }
 }
 
+const say = (msg: string) => postMessage({ event: 'progress', progress: { msg } });
+/** Juega un proceso por jornadas, repartiendo los partidos entre los hilos. */
+async function drivePool<T>(g: Generator<MatchJob[], T, MatchResult[]>, what = 'Jugando'): Promise<T> {
+  let last = what;
+  const it = { say: (m: string) => { last = m; say(m); } };
+  progressTo = it.say;
+  let s = g.next();
+  while (!s.done) {
+    const jobs = s.value;
+    let shown = 0;
+    const res = await playAll(jobs, (d, n) => {
+      const now = Date.now();
+      if (n > 3 && now - shown > 90) { shown = now; say(`${last.replace(/…$/, '')} · ${d} de ${n}`); }
+    });
+    if (!raw) throw new Error('La partida está abierta en otra pestaña.');
+    s = g.next(res);
+  }
+  return s.value;
+}
+let progressTo: (m: string) => void = say;
+
 const ops: Record<string, (a: any) => unknown> = {
   init: () => init(),
   status: () => status(),
   newGame: (a: { seed?: number; name?: string }) => {
     G.newGame(db, a?.seed ?? Math.floor(Math.random() * 2 ** 31), a?.name);
+    setSetting(db, 'v13', '1');
+    setSetting(db, 'v20', '1');
     return status();
   },
   clubs: () => Q.clubList(db),
   chooseClub: (a: { clubId: number }) => G.chooseClub(db, a.clubId),
   home: () => Q.home(db),
-  advance: (a: { mode: G.AdvanceMode }) => G.advance(db, a.mode, (msg) => postMessage({ event: 'progress', progress: { msg } })),
-  simulateMine: () => G.simulateMine(db),
+  advance: (a: { mode: G.AdvanceMode }) => drivePool(G.advanceG(db, a.mode, (msg) => progressTo(msg))),
+  simulateMine: () => drivePool(G.simulateMineG(db), 'Jugando la jornada'),
   prepareLive: (a: { fixtureId: number }) => G.prepareLive(db, a.fixtureId),
-  saveLive: (a: { fixtureId: number; result: MatchResult }) => G.saveLive(db, a.fixtureId, a.result),
+  saveLive: (a: { fixtureId: number; result: MatchResult }) => drivePool(G.saveLiveG(db, a.fixtureId, a.result), 'Jugando el resto de la jornada'),
   tacticScreen: () => G.tacticScreen(db),
   saveTactic: (a: { tactic: Tactic }) => G.saveTactic(db, a.tactic),
   suggestTactic: (a: { formation?: string }) => G.suggestTactic(db, getUniverse(db)!.user_club_id!, a?.formation),
@@ -219,8 +295,34 @@ const ops: Record<string, (a: any) => unknown> = {
   teamStats: (a: { comp: number }) => Q.teamStats(db, a.comp),
   match: (a: { id: number }) => Q.matchDetail(db, a.id),
   cup: () => Q.cupView(db),
+  bracket: (a: { comp: number }) => Q.euroBracket(db, a.comp),
+  bestXI: (a: { comp: number; round: number | null }) => Q.bestXI(db, a.comp, a.round),
+  loanOut: (a: { pid: number; clubId: number }) => M.loanOut(db, a.pid, a.clubId),
+  loanIn: (a: { pid: number; option?: boolean }) => M.loanIn(db, a.pid, !!a.option),
+  useOption: (a: { pid: number }) => M.useOption(db, a.pid),
+  recallLoan: (a: { pid: number }) => M.recallLoan(db, a.pid),
+  preSign: (a: { pid: number; wage: number; years: number }) => M.preSign(db, a.pid, a.wage, a.years),
+  toggleWatch: (a: { pid: number }) => M.toggleWatch(db, a.pid),
+  watchList: () => Q.watchList(db),
+  loans: () => Q.loans(db),
+  academy: () => Q.academy(db),
+  recap: () => Q.recap(db),
+  promote: (a: { id: number }) => C.promote(db, a.id),
+  dropProspect: (a: { id: number }) => C.dropProspect(db, a.id),
+  training: () => Q.training(db),
+  setTraining: (a: C.TrainPlan) => C.setTrainPlan(db, a),
+  setPlayerTrain: (a: { pid: number; k: string | null }) => C.setPlayerTrain(db, a.pid, a.k),
+  decide: (a: { id: number; k: string }) => C.decide(db, a.id, a.k),
+  finance: () => F.financeView(db),
+  setTicket: (a: { v: number }) => F.setTicket(db, a.v),
+  upgradeFacility: (a: { k: C.Facility }) => F.upgradeFacility(db, a.k),
+  expandStadium: () => F.expandStadium(db),
+  coachPlan: () => G.coachPlan(db),
+  createClub: (a: NewClub) => createClub(db, a),
   news: () => Q.news(db),
   search: (a: Parameters<typeof Q.searchPlayers>[1]) => Q.searchPlayers(db, a),
+  recommended: () => Q.recommended(db),
+  money: () => Q.moneyOf(db),
   offers: () => Q.offers(db),
   transfers: () => Q.transfers(db),
   clubInfo: (a: { id: number }) => Q.clubInfo(db, a.id),
@@ -267,6 +369,8 @@ const ops: Record<string, (a: any) => unknown> = {
     }
     const r = createRealUniverse(db, squads, a.seed ?? Math.floor(Math.random() * 2 ** 31), { country: a.country, name: a.name });
     G.setDelegate(db, 'none');
+    setSetting(db, 'v13', '1');
+    setSetting(db, 'v20', '1');
     return { ...r, status: status() };
   },
   forgetBase: async () => {
@@ -290,15 +394,31 @@ const ops: Record<string, (a: any) => unknown> = {
     return status();
   },
   wipe: () => {
-    for (const t of ['pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe', 'settings']) db.exec(`DELETE FROM ${t}`);
+    for (const t of ['watch', 'ledger', 'devlog', 'prospect', 'decision', 'award', 'pseason', 'pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe', 'settings']) db.exec(`DELETE FROM ${t}`);
     db.exec('VACUUM');
     return status();
   },
 };
 
-const WRITES = new Set(['newGame', 'chooseClub', 'advance', 'simulateMine', 'saveLive', 'saveTactic', 'buy', 'acceptOffer', 'release', 'renew', 'setListed', 'setDelegate', 'nextSeason', 'importApply', 'createReal', 'hireCoach', 'news', 'wipe']);
-self.onmessage = async (ev: MessageEvent) => {
-  const { id, op, args } = ev.data;
+const WRITES = new Set(['newGame', 'chooseClub', 'advance', 'simulateMine', 'saveLive', 'saveTactic', 'buy', 'acceptOffer', 'release', 'renew', 'setListed', 'setDelegate', 'nextSeason', 'importApply', 'createReal', 'hireCoach', 'news', 'wipe', 'loanOut', 'loanIn', 'useOption', 'recallLoan', 'preSign', 'toggleWatch', 'academy', 'promote', 'dropProspect', 'setTraining', 'setPlayerTrain', 'decide', 'setTicket', 'upgradeFacility', 'expandStadium', 'createClub', 'finance']);
+
+/* Las operaciones van de una en una: mientras se juega una jornada, lo demás espera su turno. */
+let queue: Promise<void> = Promise.resolve();
+let waitingOps = 0;
+let autoT = 0;
+/** Copia automática tras tus partidos: cuando no hay nada que hacer, para no hacerte esperar. */
+function autosaveSoon() {
+  clearTimeout(autoT);
+  autoT = self.setTimeout(() => {
+    if (waitingOps) return autosaveSoon();
+    queue = queue.then(async () => { if (raw && getUniverse(db)?.user_club_id) await saveSlot('', true).catch(() => {}); });
+  }, 1800);
+}
+self.onmessage = (ev: MessageEvent) => {
+  waitingOps++;
+  queue = queue.then(() => handle(ev.data)).finally(() => { waitingOps--; });
+};
+async function handle({ id, op, args }: { id: number; op: string; args: unknown }) {
   try {
     if (op !== 'init' && op !== 'takeOver' && !raw) {
       if (released) throw new Error('La partida está abierta en otra pestaña.');
@@ -312,9 +432,8 @@ self.onmessage = async (ev: MessageEvent) => {
       if (mode === 'idb') { clearTimeout(flushT); if (op === 'saveTactic') flushT = self.setTimeout(() => void flushIdb(), 700); else await flushIdb(); }
     }
     postMessage({ id, ok: true, result });
-    // copia automática después de cada partido tuyo
-    if (op === 'saveLive' || op === 'simulateMine') await saveSlot('', true).catch(() => {});
+    if (op === 'saveLive' || op === 'simulateMine') autosaveSoon();
   } catch (e) {
     postMessage({ id, ok: false, error: (e as Error).message ?? String(e) });
   }
-};
+}

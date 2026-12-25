@@ -83,7 +83,7 @@ const NATION_CODES: Record<string, string> = {
   escocia: 'GB', gales: 'GB', wales: 'GB', scotland: 'GB', belgica: 'BE', belgium: 'BE', croacia: 'HR', croatia: 'HR', serbia: 'RS', japon: 'JP', japan: 'JP',
   mexico: 'MX', venezuela: 'VE', mali: 'ML', camerun: 'CM', cameroon: 'CM', dinamarca: 'DK', denmark: 'DK', suecia: 'SE', sweden: 'SE', noruega: 'NO', norway: 'NO',
   austria: 'AT', suiza: 'CH', switzerland: 'CH', paraguay: 'PY', ecuador: 'EC', argelia: 'DZ', algeria: 'DZ', guinea: 'GN', 'corea del sur': 'KR', 'korea republic': 'KR',
-  georgia: 'GE', ucrania: 'UA', ukraine: 'UA', polonia: 'PL', poland: 'PL', chequia: 'CZ', 'czech republic': 'CZ', czechia: 'CZ', grecia: 'GR', greece: 'GR', turquia: 'TR', turkiye: 'TR', turkey: 'TR',
+  georgia: 'GE', chipre: 'CY', cyprus: 'CY', kazajistan: 'KZ', kazakhstan: 'KZ', azerbaijan: 'AZ', bosnia: 'BA', ireland: 'IE', ucrania: 'UA', ukraine: 'UA', polonia: 'PL', poland: 'PL', chequia: 'CZ', 'czech republic': 'CZ', czechia: 'CZ', grecia: 'GR', greece: 'GR', turquia: 'TR', turkiye: 'TR', turkey: 'TR',
   'estados unidos': 'US', 'united states': 'US', usa: 'US', canada: 'CA', chile: 'CL', peru: 'PE', bolivia: 'BO', 'republica dominicana': 'DO', 'guinea ecuatorial': 'GQ', 'equatorial guinea': 'GQ',
   'cabo verde': 'CV', 'cape verde': 'CV', gabon: 'GA', 'rd congo': 'CD', 'congo dr': 'CD', angola: 'AO', mozambique: 'MZ', tunez: 'TN', tunisia: 'TN', egipto: 'EG', egypt: 'EG',
   irlanda: 'IE', 'republic of ireland': 'IE', escandinavia: 'SE', eslovaquia: 'SK', slovakia: 'SK', eslovenia: 'SI', slovenia: 'SI', hungria: 'HU', hungary: 'HU', rumania: 'RO', romania: 'RO',

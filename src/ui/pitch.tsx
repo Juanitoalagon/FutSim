@@ -6,8 +6,8 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Kit, gkKitFor } from '../core/clubs';
 import { zonePos } from '../core/attributes';
-import { ROLE, type Slot, type SquadPlayer, roleRating, slotPos, zoneMap } from '../core/tactics';
-import { Shirt, posEs } from './kit';
+import { ROLE, type Slot, type SquadPlayer, bestRole, roleRating, rolesFor, slotPos, zoneMap } from '../core/tactics';
+import { Ovr, Shirt, posEs } from './kit';
 
 export interface BP extends SquadPlayer {
   shirt: number | null;
@@ -23,13 +23,35 @@ const last = (s: string) => s.replace(/^(\p{L}\.\s*)+/u, '');
 const rc = (v: number) => (v >= 85 ? 'o4' : v >= 78 ? 'o3' : v >= 70 ? 'o2' : v >= 62 ? 'o1' : 'o0');
 const cell = (row: number, col: number): CSSProperties => ({ left: `${10.6 + col * 19.7}%`, top: `${91 - row * 16.4}%` });
 
-export function PitchLines() {
+/** Roles posibles en su puesto, con lo que rinde en cada uno. */
+export function RolePicker({ p, slot, onPick }: { p: SquadPlayer; slot: Slot; onPick: (role: string) => void }) {
+  const pos = slotPos(slot);
   return (
-    <svg className="plines" viewBox="0 0 100 124" preserveAspectRatio="none" aria-hidden>
-      <g fill="none" stroke="#fff" strokeOpacity="0.32" strokeWidth="0.5" vectorEffect="non-scaling-stroke">
-        <rect x="2" y="2" width="96" height="120" />
-        <path d="M2 62H98M24 122V103H76V122M37 122V114H63V122M24 2V21H76V2M37 2V10H63V2M41 103A10 8 0 0 1 59 103M41 21A10 8 0 0 0 59 21" />
-        <ellipse cx="50" cy="62" rx="13" ry="12.4" />
+    <div className="rolescroll">
+      {rolesFor(pos).map((r) => (
+        <button key={r.key} className={slot.role === r.key ? 'on' : ''} onClick={() => onPick(r.key)}>
+          <Ovr v={roleRating(p.attrs, p.positions, pos, r.key, p.foot, p.weak_foot)} /> <b>{r.name}</b><small>{r.desc}</small>
+        </button>
+      ))}
+    </div>
+  );
+}
+/** Dos puestos se cambian el jugador; si el rol del puesto no le va, se busca el suyo. */
+export function swapPids(slots: Slot[], a: number, b: number, by: Map<number, SquadPlayer>): Slot[] {
+  const put = (s: Slot, pid: number | null) => ({ ...s, pid, role: pid === null ? s.role : bestRole(by.get(pid), slotPos(s), s.role) });
+  return slots.map((s, i) => (i === a ? put(s, slots[b]!.pid) : i === b ? put(s, slots[a]!.pid) : s));
+}
+
+export function PitchLines() {
+  // áreas y círculos a escala (68 m de ancho); solo se acorta el centro para que quepa el banquillo debajo
+  const H = 88, y = (v: number) => H - v;
+  const box = (f: (v: number) => number, sweep: 0 | 1) => `M13.840 ${f(0)}V${f(16.5)}H54.160V${f(0)}M24.840 ${f(0)}V${f(5.5)}H43.160V${f(0)}M26.690 ${f(16.5)}A9.150 9.150 0 0 ${sweep} 41.310 ${f(16.5)}M30.340 ${f(0)}V${f(-1.6)}H37.660V${f(0)}`;
+  return (
+    <svg className="plines" viewBox="-2.5 -2.5 73 93" preserveAspectRatio="none" aria-hidden>
+      <g fill="none" stroke="#fff" strokeOpacity="0.34" strokeWidth="0.4">
+        <rect x="0" y="0" width="68" height={H} />
+        <path d={`M0 ${H / 2}H68${box((v) => v, 0)}${box(y, 1)}`} />
+        <circle cx="34" cy={H / 2} r="9.150" />
       </g>
     </svg>
   );

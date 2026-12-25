@@ -4,9 +4,9 @@ import { ATTR_KEYS } from './attributes';
  * Esquema de la base de datos y migraciones numeradas.
  * Regla: nunca se edita una migración ya publicada; se añade otra al final.
  */
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '2.0.0';
 export const FORMAT_VERSION = 1;
-export const ENGINE_VERSION = '1.0';
+export const ENGINE_VERSION = '2.0';
 
 export interface Stmt {
   run(bind: unknown[]): void;
@@ -138,9 +138,50 @@ export const MIGRATIONS: { version: number; name: string; sql: string }[] = [
       CREATE INDEX club_comp ON club(comp_id);
     `,
   },
+  {
+    version: 3,
+    name: 'resumen de temporadas viejas e índices',
+    sql: `
+      CREATE TABLE pseason (
+        player_id INTEGER NOT NULL, season INTEGER NOT NULL, comp_id INTEGER NOT NULL, club_id INTEGER NOT NULL,
+        gp INTEGER NOT NULL, gs INTEGER NOT NULL, mins INTEGER NOT NULL, goals INTEGER NOT NULL, assists INTEGER NOT NULL, shots INTEGER NOT NULL, sot INTEGER NOT NULL, xg REAL NOT NULL,
+        passes INTEGER NOT NULL, passes_ok INTEGER NOT NULL, kp INTEGER NOT NULL, drb INTEGER NOT NULL, tkl INTEGER NOT NULL, ints INTEGER NOT NULL, clr INTEGER NOT NULL,
+        yc INTEGER NOT NULL, rc INTEGER NOT NULL, saves INTEGER NOT NULL, conceded INTEGER NOT NULL, rating REAL NOT NULL,
+        PRIMARY KEY (player_id, season, comp_id, club_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX offer_status ON offer(status);
+      CREATE INDEX player_loan ON player(loan_from);
+    `,
+  },
+  {
+    version: 4,
+    name: 'versión 2: cansancio, progresión, cantera, entrenamiento, seguimiento, precontratos y economía',
+    sql: `
+      ALTER TABLE player ADD COLUMN load REAL NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN dev REAL NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN sdev INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN train TEXT;
+      ALTER TABLE player ADD COLUMN next_club INTEGER;
+      ALTER TABLE player ADD COLUMN next_wage INTEGER;
+      ALTER TABLE player ADD COLUMN next_end INTEGER;
+      ALTER TABLE player ADD COLUMN surplus INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN loan_opt INTEGER;
+      ALTER TABLE player ADD COLUMN persona TEXT;
+      ALTER TABLE club ADD COLUMN xi TEXT;
+      ALTER TABLE club ADD COLUMN custom INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE watch (player_id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, seen TEXT);
+      CREATE TABLE ledger (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL, note TEXT);
+      CREATE INDEX ledger_season ON ledger(season, kind);
+      CREATE TABLE devlog (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, season INTEGER NOT NULL, day INTEGER NOT NULL, ovr INTEGER NOT NULL, delta INTEGER NOT NULL, why TEXT);
+      CREATE INDEX devlog_player ON devlog(player_id, season);
+      CREATE TABLE prospect (id INTEGER PRIMARY KEY, name TEXT NOT NULL, short TEXT NOT NULL, birth_year INTEGER NOT NULL, positions TEXT NOT NULL, ovr REAL NOT NULL, pot INTEGER NOT NULL, data TEXT NOT NULL, season INTEGER NOT NULL, note TEXT);
+      CREATE TABLE decision (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, kind TEXT NOT NULL, player_id INTEGER, data TEXT, status TEXT NOT NULL DEFAULT 'pendiente');
+      CREATE TABLE award (season INTEGER NOT NULL, comp_id INTEGER NOT NULL, kind TEXT NOT NULL, player_id INTEGER, club_id INTEGER, value REAL, PRIMARY KEY (season, comp_id, kind));
+    `,
+  },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
-export const TABLES = ['universe', 'competition', 'club', 'player', 'fixture', 'pmatch', 'news', 'transfer', 'history', 'coach'];
+export const TABLES = ['universe', 'competition', 'club', 'player', 'fixture', 'pmatch', 'news', 'transfer', 'history', 'coach', 'pseason', 'prospect', 'ledger', 'devlog'];
 
 export function schemaVersion(db: Db): number {
   const t = db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'");

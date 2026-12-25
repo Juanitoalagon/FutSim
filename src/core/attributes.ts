@@ -95,7 +95,7 @@ export const POS_ORDER: Record<Pos, number> = {
 
 type W = Partial<Record<AttrKey, number>>;
 /** Pesos de la media por posición (parecidos a los de EA). */
-const WEIGHTS: Record<Pos, W> = {
+export const WEIGHTS: Record<Pos, W> = {
   GK: { gk_diving: 21, gk_handling: 21, gk_positioning: 21, gk_reflexes: 21, reactions: 11, gk_kicking: 5 },
   CB: { def_awareness: 14, standing_tackle: 17, sliding_tackle: 13, heading: 10, strength: 10, interceptions: 13, aggression: 7, reactions: 5, short_passing: 5, ball_control: 4, jumping: 3, sprint_speed: 2 },
   LB: { sliding_tackle: 14, standing_tackle: 11, interceptions: 12, def_awareness: 8, stamina: 8, reactions: 8, crossing: 9, heading: 4, ball_control: 7, short_passing: 7, sprint_speed: 7, acceleration: 5 },
@@ -157,9 +157,9 @@ export function familiarity(listed: Pos[], q: Pos): number {
   for (const p of listed) {
     const [pr, pc] = POS_COORD[p];
     const dr = Math.abs(pr - qr);
-    // las bandas son simétricas: un lateral derecho conoce el puesto de lateral izquierdo
+    // la banda contraria es el mismo oficio, pero no el mismo sitio: algo se pierde
     const sideP = pc === 2 ? 0 : 1, sideQ = qc === 2 ? 0 : 1;
-    const dc = sideP === sideQ ? (pc === qc ? 0 : 0.6) : 1;
+    const dc = sideP === sideQ ? (pc === qc ? 0 : 0.9) : 1;
     const f = Math.exp(-(dr * dr * 0.11 + dc * dc * 0.16));
     best = Math.max(best, f * (p === listed[0] ? 1 : 0.97));
   }

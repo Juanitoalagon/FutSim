@@ -6,6 +6,7 @@ import { Rng, mixSeed } from './rng';
 import { type Db, getSetting, setSetting, transaction } from './schema';
 import { SPAIN, setWorld } from './worldcfg';
 import { ensureCoaches } from './coach';
+import { buildEurope } from './europe';
 
 export const START_YEAR = 2026;
 /** Día 0 = 1 de agosto. */
@@ -21,7 +22,7 @@ export function dayLabel(season: number, day: number, withWeekday = false): stri
 export const SEASON_END_DAY = 335;
 /** Ventanas de fichajes: verano hasta el 1 de septiembre e invierno en enero. */
 export function windowOpen(day: number): boolean {
-  return day <= 31 || (day >= 153 && day <= 184) || day > SEASON_END_DAY;
+  return day <= 31 || (day >= 153 && day <= 184) || day >= SEASON_END_DAY;
 }
 
 const WEEK0 = 14;
@@ -118,21 +119,29 @@ export function wageBudgetFor(level: number, tier: number): number {
 
 /** Dorsales 1-25 según la posición. */
 export function assignShirts(db: Db, clubId: number) {
-  const ps = db.rows<{ id: number; positions: string; ovr: number; shirt: number | null }>('SELECT id, positions, ovr, shirt FROM player WHERE club_id = ? AND retired = 0 ORDER BY ovr DESC', [clubId]);
+  const ps = db.rows<{ id: number; positions: string; ovr: number; shirt: number | null }>('SELECT id, positions, ovr, shirt FROM player WHERE club_id = ? AND retired = 0 ORDER BY loan_ext IS NOT NULL, ovr DESC', [clubId]);
   const used = new Set<number>();
   const pref: Record<string, number[]> = { GK: [1, 13, 25], CB: [4, 5, 3, 15, 24, 22], LB: [3, 12, 18], RB: [2, 12, 22], LWB: [3, 12], RWB: [2, 22], CDM: [6, 5, 16, 18], CM: [8, 6, 14, 16, 20], LM: [11, 17], RM: [7, 17], CAM: [10, 8, 14, 20], LW: [11, 7, 17, 19], RW: [7, 11, 17, 19], ST: [9, 19, 21, 23], CF: [9, 10, 19] };
-  for (const p of ps) if (p.shirt && !used.has(p.shirt)) used.add(p.shirt);
+  // si dos comparten dorsal, se lo queda el mejor
+  const keep = new Set<number>();
+  for (const p of ps) if (p.shirt && !used.has(p.shirt)) { used.add(p.shirt); keep.add(p.id); }
   for (const p of ps) {
-    if (p.shirt && used.has(p.shirt) && ps.filter((q) => q.shirt === p.shirt).length === 1) continue;
+    if (keep.has(p.id)) continue;
     const pos = p.positions.split(',')[0]!;
     let n = (pref[pos] ?? []).find((x) => !used.has(x));
-    if (!n) for (let k = 2; k < 40; k++) if (!used.has(k)) {
+    if (!n) for (let k = 2; k < 100; k++) if (!used.has(k)) {
       n = k;
       break;
     }
     used.add(n!);
     db.exec('UPDATE player SET shirt = ? WHERE id = ?', [n!, p.id]);
   }
+}
+
+/** Dorsal para quien haya llegado sin él (fichajes, cedidos) o repita el de un compañero. */
+export function fillShirts(db: Db, clubId: number) {
+  const r = db.rows<{ n: number; d: number }>('SELECT COUNT(*) AS n, COUNT(DISTINCT shirt) AS d FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [clubId])[0]!;
+  if (r.n !== r.d) assignShirts(db, clubId);
 }
 
 export function createUniverse(db: Db, seed: number, name = 'Mi partida'): void {
@@ -162,6 +171,7 @@ export function createUniverse(db: Db, seed: number, name = 'Mi partida'): void 
     ensureCoaches(db, seed, START_YEAR);
     setSetting(db, 'revision', String(Number(getSetting(db, 'revision') ?? '0') + 1));
     buildFixtures(db, START_YEAR, seed);
+    buildEurope(db, START_YEAR, seed, null);
   });
 }
 
@@ -187,7 +197,7 @@ export function roundRobin(ids: number[], rng: Rng): [number, number][][] {
 }
 
 export function wipeWorld(db: Db) {
-  for (const t of ['pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe']) db.exec(`DELETE FROM ${t}`);
+  for (const t of ['pseason', 'pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe']) db.exec(`DELETE FROM ${t}`);
 }
 
 /** Jornadas de liga ordinarias de una competición (sin play-off). */

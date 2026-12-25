@@ -1,5 +1,5 @@
 /** Aplicación: arranque, partida nueva, elección de club y navegación. */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { call, setReleasedListener } from '../db/client';
 import { InstallCard } from './install';
 import { clearLive, savedLive } from './livegame';
@@ -9,8 +9,10 @@ import type { ImportSummary } from '../core/importer';
 import { LiveScreen } from './live';
 import { TacticsScreen } from './tactics';
 import { ClubScreen, CompetitionScreen, HomeScreen, MarketScreen, MatchScreen, PlayerScreen, SquadScreen } from './screens';
+import { AcademyScreen, CreateClub, FinanceScreen, TrainingScreen } from './career';
 import { Icon, Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, useData, usePersist, useSticky, type Nav } from './kit';
 import type { Kit } from '../core/clubs';
+import { useBack } from './back';
 
 type TabKey = 'inicio' | 'equipo' | 'tactica' | 'competicion' | 'mercado' | 'club';
 type Detail = { kind: 'player' | 'match' | 'club'; id: number };
@@ -121,8 +123,13 @@ function NewGame({ onDone }: { onDone: () => void }) {
         <p className="small muted">LaLiga y LaLiga Hypermotion con los clubes reales y plantillas inventadas.</p>
         <button className="ghost" disabled={!!busy} onClick={async () => {
           setBusy('Creando el mundo…');
-          await call('newGame', {});
-          onDone();
+          try {
+            await call('newGame', {});
+            onDone();
+          } catch (e) {
+            setErr((e as Error).message);
+            setBusy(null);
+          }
         }}>Nueva partida ficticia</button>
       </section>
       {busy && <p className="small">{busy}</p>}
@@ -136,18 +143,24 @@ function NewGame({ onDone }: { onDone: () => void }) {
 }
 
 type ClubOpt = { id: number; name: string; short: string; comp_id: number; level: number; budget: number; kit: Kit; stadium: string; city: string; coach: string | null };
-type WorldInfo = { l1Short: string; l2Short: string | null; hasL2: boolean; countryEs: string; mode: string; cupShort: string; cup: string; foreign: { id: number; name: string; short: string; country: string | null; tier: number }[]; l1: string; l2: string | null; rel1: number; rel2: number; up2Direct: number; playoff: boolean; pool: string | null; euro: [number, number, number] };
+type WorldInfo = ReturnType<typeof import('../core/queries').worldInfo>;
 function ChooseClub({ onDone }: { onDone: () => void }) {
   const { data, error } = useData<ClubOpt[]>('clubs', {}, []);
   const { data: w } = useData<WorldInfo>('world', {}, []);
   const [comp, setComp] = useState('1');
   const [pick, setPick] = useState<ClubOpt | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [make, setMake] = useState(false);
+  useBack(make, () => setMake(false));
   if (!data || !w) return <Loading error={error} />;
   const tabs: [string, string][] = [['1', w.l1Short]];
   if (w.hasL2 && w.l2Short) tabs.push(['2', w.l2Short]);
+  if (make) return <CreateClub clubs={data} comps={tabs} onDone={onDone} onBack={() => setMake(false)} />;
   return (
     <div>
       <h1>Elige tu club</h1>
+      <button className="mkcta" onClick={() => setMake(true)}><b>Crear mi propio club</b><small>Nombre, colores, estadio y plantilla. Empieza desde abajo y ve subiendo.</small></button>
       <Tabs value={comp} onChange={setComp} options={tabs} />
       <div className="clubgrid">
         {data.filter((c) => String(c.comp_id) === comp).map((c) => (
@@ -160,9 +173,13 @@ function ChooseClub({ onDone }: { onDone: () => void }) {
       {pick && (
         <section className="hero sticky-bottom">
           <b>{pick.name}</b> · {pick.stadium} · presupuesto {money(pick.budget)}{pick.coach ? <> · entrenador: {pick.coach}</> : null}
-          <div className="row"><button onClick={async () => { await call('chooseClub', { clubId: pick.id }); notifyChange(); onDone(); }}>Dirigir al {pick.name}</button></div>
+          <div className="row"><button disabled={busy} onClick={async () => {
+            setBusy(true);
+            try { await call('chooseClub', { clubId: pick.id }); notifyChange(); onDone(); } catch (e) { setMsg((e as Error).message); setBusy(false); }
+          }}>Dirigir al {pick.name}</button></div>
         </section>
       )}
+      <Toast text={msg} ok={false} />
     </div>
   );
 }
@@ -172,20 +189,37 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
   const [stack, setStack] = useState<Detail[]>([]);
   const [live, setLive] = useState<number | null>(null);
   const clubId = status.universe!.user_club_id!;
-  const { data: home } = useData<{ club: { comp: number } }>('home', {}, []);
-  useEffect(() => { if (savedLive() && home && !(home as unknown as { next?: { id: number } }).next) clearLive(); }, [home]);
+  const { data: home } = useData<{ club: { comp: number }; next: { id: number } | null; offers: number; unread: number; talks: unknown[]; euro: { comp: number } | null }>('home', {}, []);
+  useEffect(() => { if (savedLive() && home && !home.next) clearLive(); }, [home]);
+  // al volver de una ficha se recupera la altura a la que estabas en la lista
+  const scrolls = useRef<number[]>([]);
+  const goBack = useRef<number | null>(null);
+  const open = (d: Detail) => setStack((s) => { scrolls.current[s.length] = window.scrollY; return [...s, d]; });
   const nav: Nav = {
-    player: (id) => setStack((s) => [...s, { kind: 'player', id }]),
-    match: (id) => setStack((s) => [...s, { kind: 'match', id }]),
-    club: (id) => setStack((s) => [...s, { kind: 'club', id }]),
-    back: () => setStack((s) => s.slice(0, -1)),
+    player: (id) => open({ kind: 'player', id }),
+    match: (id) => open({ kind: 'match', id }),
+    club: (id) => open({ kind: 'club', id }),
+    back: () => setStack((s) => { goBack.current = scrolls.current[s.length - 1] ?? 0; return s.slice(0, -1); }),
     tab: (k) => {
       setStack([]);
       setTab(k as TabKey);
     },
   };
+  useBack(tab !== 'inicio', () => setTab('inicio'));
+  useBack(stack.length, nav.back);
   useEffect(() => {
+    const y = goBack.current;
+    goBack.current = null;
     window.scrollTo(0, 0);
+    if (!y) return;
+    // la lista puede tardar un instante en pintarse
+    let k = 0, h = 0;
+    const go = () => {
+      window.scrollTo(0, y);
+      if (Math.abs(window.scrollY - y) > 2 && k++ < 30) h = requestAnimationFrame(go);
+    };
+    go();
+    return () => cancelAnimationFrame(h);
   }, [stack.length, tab]);
   if (live !== null) {
     return (
@@ -195,6 +229,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
     );
   }
   const top = stack[stack.length - 1];
+  const badge: Partial<Record<TabKey, number>> = { inicio: home?.talks?.length ?? 0, mercado: home?.offers ?? 0, club: home?.unread ?? 0 };
   return (
     <>
       <main>
@@ -205,7 +240,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
             {tab === 'inicio' && <HomeScreen nav={nav} playLive={setLive} />}
             {tab === 'equipo' && <><h1>Plantilla</h1><SquadScreen clubId={clubId} nav={nav} /></>}
             {tab === 'tactica' && <><h1>Táctica</h1><TacticsScreen openPlayer={nav.player} /></>}
-            {tab === 'competicion' && <CompetitionScreen nav={nav} myComp={home?.club.comp ?? 1} />}
+            {tab === 'competicion' && <CompetitionScreen nav={nav} myComp={home?.club.comp ?? 1} myEuro={home?.euro?.comp ?? null} />}
             {tab === 'mercado' && <><h1>Mercado</h1><MarketScreen nav={nav} /></>}
             {tab === 'club' && <MyClub status={status} refresh={refresh} nav={nav} />}
           </>
@@ -214,7 +249,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
       <nav className="bottom">
         {([['inicio', 'home', 'Inicio'], ['equipo', 'squad', 'Plantilla'], ['tactica', 'board', 'Táctica'], ['competicion', 'cup', 'Competición'], ['mercado', 'market', 'Mercado'], ['club', 'club', 'Club']] as [TabKey, string, string][]).map(([k, ic, l]) => (
           <button key={k} className={tab === k && !top ? 'on' : ''} onClick={() => nav.tab(k)}>
-            <span className="ic"><Icon n={ic} size={24} /></span>
+            <span className="ic"><Icon n={ic} size={24} />{badge[k] ? <i className="nbadge">{Math.min(99, badge[k]!)}</i> : null}</span>
             {l}
           </button>
         ))}
@@ -225,12 +260,15 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
 
 type NewsItem = { id: number; kind: string; title: string; body: string; ref: number | null; date: string; unread: number };
 function MyClub({ status, refresh, nav }: { status: Status; refresh: () => void; nav: Nav }) {
-  const [tab, setTab] = useSticky<'news' | 'coach' | 'data' | 'opts' | 'help'>('clubTab', 'news');
+  const [tab, setTab] = useSticky<'news' | 'train' | 'acad' | 'money' | 'coach' | 'data' | 'opts' | 'help'>('clubTab', 'news');
   return (
     <div>
       <h1>Club</h1>
-      <Tabs value={tab} onChange={setTab} options={[['news', 'Bandeja'], ['coach', 'Entrenador'], ['opts', 'Ajustes'], ['data', 'Datos'], ['help', 'Ayuda']]} />
+      <Tabs value={tab} onChange={setTab} options={[['news', 'Bandeja'], ['train', 'Entrenamiento'], ['acad', 'Cantera'], ['money', 'Economía'], ['coach', 'Entrenador'], ['opts', 'Ajustes'], ['data', 'Datos'], ['help', 'Ayuda']]} />
       {tab === 'news' && <News nav={nav} />}
+      {tab === 'train' && <TrainingScreen nav={nav} />}
+      {tab === 'acad' && <AcademyScreen nav={nav} />}
+      {tab === 'money' && <FinanceScreen />}
       {tab === 'coach' && <CoachScreen />}
       {tab === 'opts' && <Options />}
       {tab === 'data' && <DataScreen status={status} refresh={refresh} />}
@@ -256,14 +294,14 @@ function CoachScreen() {
         <section className="card">
           <h3>{m.name} {m.age !== null && <span className="muted small">· {m.age} años · {m.nat}</span>}</h3>
           {bar('Táctica', m.tactics)}{bar('Motivación', m.motivation)}{bar('Desarrollo de jóvenes', m.development)}
-          <p className="small muted">Prefiere el {m.formation} · contrato hasta {m.contract} · {money(m.wage)}/año. La táctica mejora sus consejos y los cambios que hace por ti; la motivación, la moral del vestuario; el desarrollo, la progresión de los jóvenes.</p>
+          <p className="small muted">Prefiere el {m.formation} · contrato hasta {m.contract} · {money(m.wage)}/año. La táctica mejora cómo prepara los partidos, sus consejos y los cambios que hace por ti; la motivación, la moral del vestuario; el desarrollo, la progresión de los jóvenes.</p>
         </section>
       )}
       <h3>Mercado de entrenadores</h3>
       <Tabs value={filter} onChange={setFilter} small options={[['free', 'Libres'], ['all', 'Todos']]} />
       <ul className="plain coachlist">
         {list.map((c) => (
-          <li key={c.id} className="tap" onClick={() => setConfirm(c)}>
+          <li key={c.id} className="tap" onClick={() => { setMsg(null); setConfirm(c); }}>
             <b>{c.name}</b> <span className="muted small">{c.age !== null ? `${c.age} años · ` : ''}{c.formation}</span>
             <div className="small">Táct. {c.tactics} · Mot. {c.motivation} · Des. {c.development} · <b>{c.overall}</b> · {c.club ? `${c.club}${c.fee ? ` (indemnización ${money(c.fee)})` : ''}` : 'libre'}</div>
           </li>
@@ -275,7 +313,7 @@ function CoachScreen() {
           <p className="small">{confirm.club ? `Hay que pagar ${money(confirm.fee ?? 0)} a su club.` : 'Está libre: sin indemnización.'} Sueldo {money(confirm.wage)}/año.{m ? ` ${m.name} dejará el banquillo.` : ''}</p>
           <div className="row">
             <button onClick={async () => {
-              const r = await call<{ ok: boolean; msg: string }>('hireCoach', { id: confirm.id });
+              const r = await call<{ ok: boolean; msg: string }>('hireCoach', { id: confirm.id }).catch((e: Error) => ({ ok: false, msg: e.message }));
               setMsg(r.msg);
               setConfirm(null);
               notifyChange();
@@ -291,6 +329,8 @@ function CoachScreen() {
 
 function News({ nav }: { nav: Nav }) {
   const { data, error } = useData<NewsItem[]>('news', {}, []);
+  // al salir de la bandeja, lo leído deja de contar
+  useEffect(() => () => notifyChange(), []);
   if (!data) return <Loading error={error} />;
   return (
     <ul className="plain news">
@@ -510,10 +550,20 @@ function Help() {
       <p className="muted">Versión {APP_VERSION}</p>
       <h3>Cómo se juega</h3>
       <p><b>Inicio › Continuar</b> avanza el calendario hasta tu siguiente partido. Ese día eliges <b>Jugar en directo</b> o <b>Simular</b>.</p>
-      <p><b>Directo</b>: ves las jugadas que importan a velocidad natural y, entre una y otra, corre el reloj. A x1 el partido dura unos 5 minutos (se cambia en el engranaje: 3, 5, 10, 15 o el partido entero en tiempo real); x2, x4 y x8 enseñan menos jugadas y acaban antes. Los goles se ven siempre. Toca el campo para pausar. Si sales a medias, se guarda y puedes retomarlo.</p>
-      <p><b>Cambios</b>: arriba el once, debajo el banquillo y al final los no convocados. Toca o arrastra a un suplente sobre quien sale. Puedes preparar varios y hacerlos a la vez.</p>
+      <p><b>El campo</b>: cada chapa lleva su número y un pico que indica hacia dónde mira. Línea blanca: el pase y adónde va; amarilla: un tiro; flecha discontinua: un desmarque. Si un pase va a alguien adelantado, se marca la línea del fuera de juego. En el engranaje eliges cámara y qué ayudas quieres ver.</p>
+      <p><b>Directo</b>: ves las jugadas que importan y, entre una y otra, corre el reloj. A x1 dura unos 5 minutos (en el engranaje: 3, 5, 8, 12 o el partido entero). x2 y x4 enseñan lo mismo, más rápido. Debajo del campo quedan las repeticiones de los goles y de las ocasiones claras. Toca el campo para pausar. Si sales a medias, se guarda y puedes retomarlo.</p>
+      <p><b>Equipo</b> (durante el partido): cambia el dibujo, mueve jugadores, ajusta su rol y haz sustituciones. Toca a uno y luego adónde va, o arrástralo. Nada se aplica hasta que pulsas el botón de abajo.</p>
       <p><b>Táctica</b>: arrastra a los jugadores para cambiarlos de sitio. Al tocar a uno, cada zona del campo muestra su media allí con el rol en el que más rinde. No es lo mismo un lateral defensivo (puede cerrar de central) que uno ofensivo (casi extremo): cada rol tiene su media y cambia cómo se mueve en el partido.</p>
-      <p><b>Mercado</b>: verano (hasta el 1 de septiembre) y enero. Las ofertas por tus jugadores llegan a Mercado › Ofertas. Máximo 3 extracomunitarios convocados.</p>
+      <p><b>Preparar el partido</b>: en Inicio o en Táctica, pulsa <b>Plan del entrenador</b>. Estudia al rival, te dice por dónde hacerle daño y ajusta dibujo, once e instrucciones; luego puedes retocarlo. Cuanta más táctica tiene tu entrenador, más cosas ve y mejor las mide (los rivales hacen lo mismo contigo). El recuadro <b>Encaje</b> te dice en todo momento cómo le va tu táctica a ese rival y por qué, y cambia al mover las barras. Ninguna orden es buena siempre: depende de a quién tengas delante.</p>
+      <p><b>Cansancio</b>: se acumula con los minutos y baja con el descanso. Por encima de «Cargado» se rinde menos y hay más lesiones, así que toca rotar. En Club › Entrenamiento ves cómo está cada uno y eliges el trabajo de la semana.</p>
+      <p><b>Progresar</b>: los jóvenes crecen con los minutos, y a cualquiera le sube o le baja la media según rinda. Puedes ponerle a cada uno un plan propio (velocidad, tiro, un puesto nuevo…) desde su ficha.</p>
+      <p><b>Cantera</b>: en Club › Cantera. Llegan juveniles cada verano; súbelos al primer equipo cuando quieras, o cédelos para que jueguen.</p>
+      <p><b>Economía</b>: taquilla, televisión y patrocinio entran en caja, y de ahí salen sueldos, fichajes y obras. Puedes cambiar el precio de la entrada, ampliar el estadio y mejorar las instalaciones.</p>
+      <p><b>Acaban contrato</b>: desde el 1 de enero puedes firmar gratis para julio a quien acabe contrato (Mercado › Buscar › Acaban contrato). Ojo: también pueden llevarse a los tuyos. Los que tienen 💲 están en venta y salen más baratos.</p>
+      <p><b>Seguimiento</b>: con la estrella ☆ de su ficha sigues a un jugador y te avisamos de lo que le pase.</p>
+      <p><b>Mercado</b>: en <b>Recomendados</b> salen los puestos que peor tienes cubiertos y a quién podrías traer. Se abre en verano (hasta el 1 de septiembre) y en enero. Las ofertas por tus jugadores llegan a Mercado › Ofertas. En España, como mucho 3 extracomunitarios en el once. Desde la ficha de un jugador también puedes <b>cederlo</b> hasta final de temporada (elige un club donde juegue: así crece) o <b>pedir cedido</b> a un joven o suplente de otro equipo.</p>
+      <p><b>Europa</b>: Champions, Europa League y Conference con el formato actual (36 equipos en una sola liga, play-off y eliminatorias a ida y vuelta). Te clasificas por tu puesto en liga, por ganar la Copa o por ganar un título europeo. Está en Competición › Europa.</p>
+      <p><b>Botón de volver</b>: cierra lo último que has abierto. Desde Inicio, sale del juego.</p>
       <p><b>Temporada</b>: en la partida ficticia, LaLiga (38 jornadas), Segunda (42 + play-off) y Copa del Rey; bajan 3 de Primera y 4 de Segunda. En la partida real se juega el país que elijas (1.ª, 2.ª si está en los datos y su copa) con ascensos y descensos parecidos a los reales; el resto de ligas del mundo se simulan en rápido y sus jugadores se pueden fichar.</p>
         <p><b>Altura y juego aéreo</b>: los duelos por arriba los decide sobre todo el alcance (altura + salto) y luego el cabezazo y la fuerza. Si tienes un delantero alto y bueno de cabeza, tu entrenador pedirá más centros y los extremos le buscarán.</p>
         <p><b>Entrenador</b>: el de tu club (el real, si juegas con plantillas reales). Prepara la previa, aconseja en directo y, si quieres, hace los cambios. En Club › Entrenador puedes fichar a otro: los libres no cuestan indemnización.</p>

@@ -7,10 +7,11 @@ import type { AdvanceResult } from '../core/game';
 import { clearLive, savedLive } from './livegame';
 import type { FixtureView } from '../core/queries';
 import {
-  Back, Bar, Confirm, Cupo, Loading, Ovr, PosTag, Rating, Shirt, Table, Tabs, Toast, country, f0, f1, f2, money, notifyChange, pct, posEs, seasonLabel, useData, useSticky, type Nav, type Col,
+  Back, Bar, Confirm, Modal, barColor, Cupo, Loading, Ovr, PosTag, Rating, Shirt, Table, Tabs, Toast, country, f0, f1, f2, money, notifyChange, pct, posEs, seasonLabel, useData, useSticky, type Nav, type Col,
 } from './kit';
 import type { Kit } from '../core/clubs';
 import { zonePos } from '../core/attributes';
+import { CoachPlan, LoadTag, LoansView, PlayerTraining, Recap, WatchView } from './career';
 
 /* ================= Inicio ================= */
 type HomeData = NonNullable<Awaited<ReturnType<typeof import('../core/queries').home>>> & { club: { id: number; name: string; short: string; comp: number; budget: number; wageBudget: number; wages: number; kit: Kit; stadium: string; level: number } };
@@ -19,7 +20,8 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   const { data, error, reload } = useData<HomeData>('home', {}, []);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [season, setSeason] = useState<string[] | null>(null);
+  const [season, setSeason] = useState(false);
+  const [plan, setPlan] = useState(false);
   if (!data) return <Loading error={error} />;
   const today = data.next && data.next.day === data.universe.day && !data.next.played;
   const advance = async (mode: 'match' | 'day' | 'week') => {
@@ -29,6 +31,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
       const r = await call<AdvanceResult>('advance', { mode });
       notifyChange();
       if (r.stop === 'season') setMsg('Temporada terminada: revisa el resumen y empieza la siguiente.');
+      if (r.stop === 'market') setMsg('Hoy es el último día de mercado. Si no quieres hacer nada, pulsa otra vez «Continuar».');
       reload();
     } catch (e) {
       setMsg((e as Error).message);
@@ -38,17 +41,27 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   };
   const simulate = async () => {
     setBusy('Simulando tu partido…');
-    clearLive();
-    const r = await call<{ fixtureId: number | null }>('simulateMine', {});
-    notifyChange();
+    setProgressListener((p) => setBusy((p as unknown as { msg: string }).msg));
+    try {
+      const r = await call<{ fixtureId: number | null }>('simulateMine', {});
+      clearLive();
+      notifyChange();
+      if (r.fixtureId) nav.match(r.fixtureId);
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+    setProgressListener(null);
     setBusy(null);
-    if (r.fixtureId) nav.match(r.fixtureId);
   };
   const newSeason = async () => {
     setBusy('Preparando la nueva temporada…');
-    const notes = await call<string[]>('nextSeason', {});
-    notifyChange();
-    setSeason(notes);
+    try {
+      await call<string[]>('nextSeason', {});
+      notifyChange();
+      setSeason(true);
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
     setBusy(null);
   };
   const c = data.club;
@@ -59,7 +72,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
         <Shirt kit={c.kit} size={40} />
         <div>
           <h1>{c.name}</h1>
-          <div className="muted small">{data.universe.date} · {seasonLabel(data.universe.season)} · {data.compName} · {data.pos}º</div>
+          <div className="muted small">{data.universe.date} · {seasonLabel(data.universe.season)} · {data.compName}{data.table.find((r) => r.club_id === c.id)?.pj ? ` · ${data.pos}º` : ''}</div>
         </div>
       </div>
       <div className="moneybar">
@@ -71,17 +84,11 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
       {data.seasonEnded ? (
         <section className="hero">
           <h3>Fin de temporada</h3>
-          {season ? (
-            <>
-              <ul className="plain">{season.map((n, i) => <li key={i}>{n}</li>)}</ul>
-              <button onClick={() => setSeason(null)}>Ir a la nueva temporada</button>
-            </>
-          ) : (
-            <>
+          <>
+              {data.expiring.length > 0 && <Expiring list={data.expiring} nav={nav} last />}
               <p>Se han jugado todas las competiciones. Al empezar la siguiente: ascensos y descensos, evolución de los jugadores (los jóvenes mejoran, los veteranos bajan), retiradas, contratos que acaban y canteranos nuevos.</p>
               <button onClick={newSeason} disabled={!!busy}>Empezar la temporada {seasonLabel(data.universe.season + 1)}</button>
-            </>
-          )}
+          </>
         </section>
       ) : data.next ? (
         <section className="hero nextmatch">
@@ -91,11 +98,12 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
             <span className="vs">vs</span>
             <span className="tm"><Shirt kit={data.next.away.kit} size={34} /><b>{data.next.away.name}</b></span>
           </div>
+          {data.next.agg && <p className="small aggline">Ida: {data.next.agg[0]}–{data.next.agg[1]}. Si acaba igualada, prórroga y penaltis.</p>}
           {pv && (
             <div className="preview small">
               <div><b>{pv.rival.name}</b>: {pv.rival.pj > 0 ? `${pv.rival.pos}º, forma ${pv.rival.form} · ` : ''}{pv.style}</div>
               <div>Claves: {pv.key.map((k) => `${k.short} (${posEs(k.pos!)} ${k.ovr})`).join(', ')}</div>
-              {pv.tips.length > 0 && <div className="tips">🧑‍💼 {pv.tips.join(' ')}</div>}
+              {pv.tips.length > 0 && <div className="tips">{pv.tips.join(' ')}</div>}
             </div>
           )}
           {today ? (
@@ -103,6 +111,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
               <button onClick={() => playLive(data.next!.id)} disabled={!!busy}>{savedLive()?.fixture === data.next.id ? 'Retomar el partido' : 'Jugar en directo'}</button>
               <button className="sec" onClick={simulate} disabled={!!busy}>Simular</button>
               <button className="sec" onClick={() => nav.tab('tactica')}>Táctica</button>
+              <button className="planbtn" onClick={() => setPlan(true)} disabled={!!busy}>Plan del entrenador<small>Prepara el partido contra este rival</small></button>
             </div>
           ) : (
             <div className="row">
@@ -117,7 +126,17 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
           <button onClick={() => advance('match')} disabled={!!busy}>Continuar hasta el final</button>
         </section>
       )}
-      {busy && <p className="muted">{busy}</p>}
+      {busy && <p className="muted busyline">{busy}</p>}
+      {plan && <CoachPlan onClose={() => setPlan(false)} onApply={(t) => { void call('saveTactic', { tactic: t }).then(() => { notifyChange(); setMsg('Plan aplicado. Puedes retocarlo en Táctica.'); }); }} />}
+      {data.closes !== null && data.closes <= 7 && !data.seasonEnded && (
+        <section className="closing tap" onClick={() => nav.tab('mercado')}>
+          <b>{data.closes === 0 ? 'Hoy cierra el mercado' : data.closes === 1 ? 'El mercado cierra mañana' : `El mercado cierra en ${data.closes} días`}</b>
+          <span className="small">Si te falta alguien, es ahora. Toca para ir al Mercado.</span>
+        </section>
+      )}
+      {data.talks.map((t) => <Talk key={t.id} t={t} nav={nav} onSay={(m) => { setMsg(m); reload(); }} />)}
+      {season && <Recap onClose={() => setSeason(false)} nav={nav} />}
+      {!season && !data.seasonEnded && data.universe.day < 30 && data.last.length === 0 && data.hasRecap && <button className="sec" onClick={() => setSeason(true)}>Ver el resumen de la temporada pasada</button>}
 
       {(data.injured.length > 0 || data.banned.length > 0) && (
         <section className="alerts small">
@@ -125,6 +144,13 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
           {data.banned.map((p) => <div key={p.short}>⛔ {p.short}: sancionado ({p.ban})</div>)}
         </section>
       )}
+      {data.tired.length > 0 && !data.seasonEnded && (
+        <section className="tiredbox small">
+          <b>Les vendría bien descansar</b>
+          <div className="chips wrap">{data.tired.slice(0, 8).map((p) => <button key={p.id} className="chip" onClick={() => nav.player(p.id)}>{p.short} <LoadTag v={p.load} /></button>)}</div>
+        </section>
+      )}
+      {!data.seasonEnded && data.expiring.length > 0 && <section><Expiring list={data.expiring} nav={nav} /></section>}
       {data.offers > 0 && (
         <section className="tap" onClick={() => nav.tab('mercado')}>💼 Tienes {data.offers} oferta{data.offers > 1 ? 's' : ''} por tus jugadores. Tócalo para verlas.</section>
       )}
@@ -172,6 +198,26 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   );
 }
 
+function Talk({ t, nav, onSay }: { t: HomeData['talks'][number]; nav: Nav; onSay: (m: string) => void }) {
+  return (
+    <section className="talk">
+      <b className={t.pid ? 'tap' : ''} onClick={() => t.pid && nav.player(t.pid)}>{t.title}</b>
+      <p className="small">{t.text}</p>
+      {t.choices.map((c) => <button key={c.k} className="sec" onClick={async () => { const m = await call<string>('decide', { id: t.id, k: c.k }).catch((e: Error) => e.message); notifyChange(); onSay(m); }}>{c.label}<small>{c.hint}</small></button>)}
+    </section>
+  );
+}
+
+function Expiring({ list, nav, last }: { list: HomeData['expiring']; nav: Nav; last?: boolean }) {
+  return (
+    <div className="expiring small">
+      <b>📄 {list.length === 1 ? 'Un contrato acaba' : `${list.length} contratos acaban`} en junio</b>
+      <p className="muted">{last ? 'Última oportunidad: si no renuevan antes de empezar la nueva temporada, se van gratis.' : 'Si no renuevan, se irán gratis; desde enero ya pueden firmar con otro club.'} Toca para renovar.</p>
+      <div className="chips wrap">{list.map((p) => <button key={p.id} className="chip" onClick={() => nav.player(p.id)}>{p.short} <b>{p.ovr}</b> <small className="muted">{p.age}</small></button>)}</div>
+    </div>
+  );
+}
+
 export function FixtureList({ list, me, onOpen }: { list: FixtureView[]; me?: number; onOpen: (id: number) => void }) {
   return (
     <div className="fixtures">
@@ -179,7 +225,7 @@ export function FixtureList({ list, me, onOpen }: { list: FixtureView[]; me?: nu
         const res = f.played && me ? (f.home.id === me ? f.hg! - f.ag! : f.ag! - f.hg!) : null;
         return (
           <div key={f.id} className={`fx ${f.played ? 'tap' : ''} ${f.home.id === me || f.away.id === me ? 'me' : ''}`} onClick={() => f.played && onOpen(f.id)}>
-            <span className="fd small muted">{f.date}<br /><span className={`compbadge c${Math.min(f.comp, 4)}`}>{f.comp === 1 ? '1ª' : f.comp === 2 ? '2ª' : f.comp === 3 ? 'Copa' : f.compName}</span></span>
+            <span className="fd small muted">{f.date}<br /><span className={`compbadge c${f.comp < 100 ? f.comp : 4}`}>{f.comp === 1 ? '1ª' : f.comp === 2 ? '2ª' : f.comp === 3 ? 'Copa' : f.comp === 10 ? 'UCL' : f.comp === 11 ? 'UEL' : f.comp === 12 ? 'UECL' : f.compName}</span></span>
             <span className="fh"><Shirt kit={f.home.kit} size={16} /> {f.home.short}</span>
             <span className={`fs ${res === null ? '' : res > 0 ? 'win' : res < 0 ? 'loss' : 'draw'}`}>{f.played ? `${f.hg}-${f.ag}${f.hp !== null ? ` (${f.hp}-${f.ap})` : ''}` : '–'}</span>
             <span className="fa">{f.away.short} <Shirt kit={f.away.kit} size={16} /></span>
@@ -195,9 +241,10 @@ type SquadRow = ReturnType<typeof import('../core/queries').squad>[number];
 export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
   const { data, error } = useData<SquadRow[]>('squad', { clubId }, [clubId]);
   const [view, setView] = useSticky<'gen' | 'stats' | 'card' | 'contr'>('squadView', 'gen');
+  const w = useWorld();
   if (!data) return <Loading error={error} />;
   const base: Col<SquadRow>[] = [
-    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}</span> },
+    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}{r.loanFrom ? ' 🔁' : ''}{r.next ? ' 👋' : ''}{r.sdev ? <em className={`sdev ${r.sdev > 0 ? 'good' : 'bad'}`}>{r.sdev > 0 ? `▲${r.sdev}` : `▼${-r.sdev}`}</em> : null}</span> },
     { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} />, asc: true },
     { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
   ];
@@ -206,6 +253,7 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
       { key: 'pot', label: 'Pot', value: (r) => r.pot },
       { key: 'age', label: 'Edad', value: (r) => r.age },
       { key: 'cond', label: 'Físico', value: (r) => r.condition, render: (r) => <span style={{ display: 'inline-block', width: 44 }}><Bar v={r.condition} /></span> },
+      { key: 'load', label: 'Cansancio', value: (r) => r.load, render: (r) => <LoadTag v={r.load} /> },
       { key: 'mor', label: 'Moral', value: (r) => r.morale },
       { key: 'cupo', label: 'Cupo', value: (r) => r.cupo, render: (r) => <Cupo c={r.cupo} /> },
     ],
@@ -230,7 +278,7 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
     <div>
       <Tabs value={view} onChange={setView} small options={[['gen', 'General'], ['stats', 'Estadísticas'], ['card', 'Carta'], ['contr', 'Contratos']]} />
       <Table id={`squad-${view}`} cols={cols[view]!} rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} />
-      <p className="small muted">{data.length} jugadores · EXT: {data.filter((p) => p.cupo === 'EXT').length} (máx. 3 convocados) · media de edad {f1(data.reduce((s, p) => s + p.age, 0) / Math.max(1, data.length))}</p>
+      <p className="small muted">{data.length} jugadores{w?.extLimit ? ` · extracomunitarios: ${data.filter((p) => p.cupo === 'EXT').length} (máx. ${w.extLimit} en el once)` : ''} · media de edad {f1(data.reduce((s, p) => s + p.age, 0) / Math.max(1, data.length))}</p>
     </div>
   );
 }
@@ -272,42 +320,39 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
           <div className="small">{posEs(p.positions[0]!)}</div>
         </div>
         <div>
-          <h1>{p.name}</h1>
+          <h1>{p.name}{!p.mine && <button className={`star ${p.watched ? 'on' : ''}`} aria-label={p.watched ? 'Dejar de seguir' : 'Seguir a este jugador'} onClick={async () => { const on = await call<boolean>('toggleWatch', { pid: p.id }); setMsg({ t: on ? 'En seguimiento: te avisaremos de lo que le pase.' : 'Ya no lo sigues.', ok: true }); reload(); notifyChange(); }}>{p.watched ? '★' : '☆'}</button>}</h1>
           <div className="small muted">
-            {p.shirt ? `#${p.shirt} · ` : ''}{p.positions.map((x) => posEs(x)).join(' / ')} · {p.age} años · {country(p.nat)} <Cupo c={p.cupo} />
+            {p.positions.map((x) => posEs(x)).join(' / ')} · {p.age} años · {country(p.nat)} <Cupo c={p.cupo} />
           </div>
           <div className="small muted">
-            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'} · {p.height} cm · pie {p.foot === 'I' ? 'izquierdo' : 'derecho'} · pierna mala {'★'.repeat(p.weakFoot)}
+            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt ? ` · dorsal ${p.shirt}` : ''}
           </div>
-          {p.origin === 'real' && <div className="small"><span className="tag real">Real</span> {p.source}</div>}
         </div>
       </div>
-      <div className="kpis">
-        <div><div className="kv">{p.pot}</div><div className="kk">Potencial</div></div>
+      {(p.injury > 0 || p.ban > 0) && <p className="warn small">{p.injury > 0 ? `${p.injuryName ?? 'Lesionado'}: ${p.injury} días de baja` : ''}{p.ban > 0 ? ` Sancionado ${p.ban} partido${p.ban > 1 ? 's' : ''}` : ''}</p>}
+      {(p.loanFrom || p.loanExt) && <p className="small">{p.loanExt ? `Cedido al ${p.loanExt} (vuelve a final de temporada)` : `Cedido por el ${p.loanFrom!.name} hasta final de temporada`}</p>}
+      {(p.surplus || p.nextClub) && <p className="small tagline">{p.nextClub ? (p.nextMine ? 'Ha firmado contigo: llega en julio.' : `Ha firmado con el ${p.nextClub} para la próxima temporada.`) : 'Su club no cuenta con él: sale rebajado.'}</p>}
+      <div className="kpis four">
         <div><div className="kv">{money(p.value)}</div><div className="kk">Valor</div></div>
         <div><div className="kv">{money(p.wage)}</div><div className="kk">Sueldo/año</div></div>
         <div><div className="kv">{p.contract + 1}</div><div className="kk">Contrato</div></div>
+        <div><div className="kv">{p.pot}</div><div className="kk">Potencial</div></div>
       </div>
-      <div className="cardstats">
-        {isGk
-          ? ([['gk_diving', 'EST'], ['gk_handling', 'PAR'], ['gk_kicking', 'SAQ'], ['gk_reflexes', 'REF'], ['reactions', 'REA'], ['gk_positioning', 'COL']] as const).map(([k, l]) => <div key={k}><b>{p.attrs[k]}</b><small>{l}</small></div>)
-          : (['pac', 'sho', 'pas', 'dri', 'def', 'phy'] as const).map((k) => (
-            <div key={k}><b>{p.card[k]}</b><small>{{ pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k]}</small></div>
-          ))}
-      </div>
-      {(p.loanFrom || p.loanExt) && <p className="small">🔁 {p.loanExt ? `Cedido al ${p.loanExt} (vuelve a final de temporada)` : `Cedido por el ${p.loanFrom!.name} hasta final de temporada`}</p>}
-      {(p.styles.length > 0 || p.eaRoles.length > 0) && (
-        <div className="small styles">
-          {p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}
-          {p.eaRoles.length > 0 && <div className="muted">Roles EA: {p.eaRoles.map(([pos, r, plus]) => `${posEs(pos as Pos)} ${r}${'+'.repeat(plus)}`).join(' · ')}{p.workRate ? ` · ritmo de trabajo ${p.workRate}` : ''}</div>}
-        </div>
-      )}
-      {(p.injury > 0 || p.ban > 0) && <p className="warn small">{p.injury > 0 ? `🚑 ${p.injuryName ?? 'Lesionado'}: ${p.injury} días` : ''}{p.ban > 0 ? ` ⛔ Sancionado ${p.ban} partido(s)` : ''}</p>}
-      <div className="small muted">Mejores posiciones: {posBest.map((z) => `${posEs(z.pos)} ${Math.round(z.best)} (${z.role})`).join(' · ')}</div>
       <PlayerActions p={p} onMsg={(t, ok) => { setMsg({ t, ok }); reload(); notifyChange(); }} />
       <Tabs value={tab} onChange={setTab} small options={[['attr', 'Atributos'], ['pos', 'Posiciones'], ['stats', 'Estadísticas'], ['games', 'Partidos']]} />
       {tab === 'attr' && (
         <section className="attrs">
+          <div className="cardstats">
+            {isGk
+              ? ([['gk_diving', 'EST'], ['gk_handling', 'PAR'], ['gk_kicking', 'SAQ'], ['gk_reflexes', 'REF'], ['reactions', 'REA'], ['gk_positioning', 'COL']] as const).map(([k, l]) => <div key={k}><b>{p.attrs[k]}</b><small>{l}</small></div>)
+              : (['pac', 'sho', 'pas', 'dri', 'def', 'phy'] as const).map((k) => (
+                <div key={k}><b>{p.card[k]}</b><small>{{ pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k]}</small></div>
+              ))}
+          </div>
+          {p.mine && <p className="small">Físico {p.condition} % · <LoadTag v={p.load} /> · moral {p.morale}</p>}
+          {p.progress.length > 0 && <p className="small">{p.progress.map((d, i) => <span key={i} className={d.delta > 0 ? 'good' : 'bad'}>{i ? ' · ' : ''}{d.delta > 0 ? '▲' : '▼'} {d.ovr} <small className="muted">({d.date}, {d.why})</small></span>)}</p>}
+          <p className="small muted">{p.height} cm · {p.foot === 'I' ? 'zurdo' : 'diestro'} · pierna mala {p.weakFoot} de 5</p>
+          {p.styles.length > 0 && <div className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}</div>}
           {(isGk ? [...ATTR_GROUPS.filter(([g]) => g === 'gk'), ...ATTR_GROUPS.filter(([g]) => g !== 'gk')] : ATTR_GROUPS.filter(([g]) => g !== 'gk')).map(([g, label, keys]) => (
             <div key={g} className="agroup">
               <h4>{label}</h4>
@@ -320,11 +365,13 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
               ))}
             </div>
           ))}
+          {p.mine && !p.loanFrom && <PlayerTraining id={p.id} gk={isGk} train={p.train} weeks={p.posWeeks} onDone={reload} />}
           {p.trend.length > 1 && <p className="small muted">Evolución de la media: {p.trend.map((t) => `${seasonLabel(t.season)} ${t.ovr}`).join(' → ')}</p>}
         </section>
       )}
       {tab === 'pos' && (
         <section>
+          <p className="small">Donde más rinde: {posBest.map((z) => `${posEs(z.pos)} ${Math.round(z.best)}`).join(' · ')}</p>
           <p className="small muted">Media en cada zona con su mejor rol. Toca una zona para ver todos los roles.</p>
           <svg viewBox="0 0 100 132" className="tpitch">
             <rect x="0" y="0" width="100" height="132" fill="#2e7a36" rx="2" />
@@ -368,7 +415,7 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
         <section>
           {p.seasons.length === 0 ? <p className="muted">Aún no ha jugado.</p> : (
             <Table id="pseasons" rows={p.seasons} rowKey={(r) => `${r.season}-${r.comp_id}-${r.club}`} cols={[
-              { key: 's', label: 'Temp.', left: true, value: (r) => Number(r.season), render: (r) => `${seasonLabel(Number(r.season))} ${['', 'LL', '2ª', 'Copa'][Number(r.comp_id)]} ${r.club}` },
+              { key: 's', label: 'Temp.', left: true, value: (r) => Number(r.season), render: (r) => `${seasonLabel(Number(r.season))} ${r.comp} ${r.club}` },
               { key: 'gp', label: 'PJ', value: (r) => Number(r.gp) },
               { key: 'min', label: 'Min', value: (r) => Number(r.mins) },
               { key: 'g', label: 'Gol', value: (r) => Number(r.goals) },
@@ -427,58 +474,118 @@ export function HeatMap({ heat }: { heat: number[] }) {
 }
 
 function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) => void }) {
+  const [open, setOpen] = useState<null | 'renew' | 'sell' | 'loan' | 'release' | 'offer' | 'loanin' | 'pre'>(null);
+  const [opt, setOpt] = useState(true);
   const [fee, setFee] = useState(p.ask);
   const [wage, setWage] = useState(p.mine ? p.renewDemand : p.demand);
   const [years, setYears] = useState(3);
-  const [confirm, setConfirm] = useState<string | null>(null);
+  const [say, setSay] = useState<string | null>(null);
   useEffect(() => {
     setFee(p.ask);
     setWage(p.mine ? p.renewDemand : p.demand);
   }, [p.id, p.ask, p.demand, p.renewDemand, p.mine]);
+  const close = () => { setOpen(null); setSay(null); };
+  /** Si sale bien se cierra; si contraofertan, se queda abierto con lo que piden. */
+  const run = async (op: string, args: unknown) => {
+    try {
+      const r = await call<{ ok: boolean; msg: string; counterFee?: number; counterWage?: number } | string>(op, args);
+      if (typeof r === 'string') { close(); return onMsg(r, true); }
+      if (r.counterFee) setFee(r.counterFee);
+      if (r.counterWage) setWage(r.counterWage);
+      if (r.ok) { close(); onMsg(r.msg, true); } else setSay(r.msg);
+    } catch (e) { setSay((e as Error).message); }
+  };
+  const yearsSel = <Tabs value={String(years)} small onChange={(v) => setYears(Number(v))} options={['1', '2', '3', '4', '5'].map((y) => [y, `${y} año${y === '1' ? '' : 's'}`] as [string, string])} />;
+  const cash = p.money;
+  if (p.mineAway) return p.window ? <div className="pacts"><button className="sec" onClick={() => run('recallLoan', { pid: p.id })}>Traer de vuelta</button></div> : <p className="small muted">Está cedido. Puedes traerlo de vuelta en enero o esperar a final de temporada.</p>;
+  if (p.loanExt || (p.loanFrom && !p.mine)) return null;
+  if (p.mine && p.loanFrom) return p.option ? <div className="pacts"><button onClick={() => run('useOption', { pid: p.id })}>Comprar por {money(p.option)}</button></div> : <p className="small muted">Es del {p.loanFrom.name}: ni venta ni renovación. En verano podrás intentar ficharlo.</p>;
   if (p.mine) {
     return (
-      <section className="actions">
-        <div className="row tight">
-          <span>Renovar:</span>
-          <MoneyInput v={wage} onChange={setWage} step={50000} />
-          <span className="small">/año</span>
-          <select value={years} onChange={(e) => setYears(Number(e.target.value))}>{[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y} año{y > 1 ? 's' : ''}</option>)}</select>
-          <button className="small-btn" onClick={async () => {
-            const r = await call<{ ok: boolean; msg: string; counterWage?: number }>('renew', { pid: p.id, wage, years });
-            if (r.counterWage) setWage(r.counterWage);
-            onMsg(r.msg, r.ok);
-          }}>Ofrecer</button>
+      <>
+        <div className="pacts">
+          <button className="sec" onClick={() => setOpen('renew')}>Renovar</button>
+          <button className="sec" onClick={() => setOpen('sell')}>{p.listed ? 'En venta' : 'Vender'}</button>
+          <button className="sec" onClick={() => setOpen('loan')}>Ceder</button>
+          <button className="sec" onClick={() => setOpen('release')}>Rescindir</button>
         </div>
-        <div className="row tight">
-          <button className="sec small-btn" onClick={async () => { await call('setListed', { pid: p.id, listed: !p.listed }); onMsg(p.listed ? 'Ya no está en venta.' : 'En la lista de transferibles: llegarán ofertas.', true); }}>{p.listed ? 'Quitar de transferibles' : 'Poner en venta'}</button>
-          <button className="dangerBtn small-btn" onClick={() => setConfirm('release')}>Rescindir contrato</button>
-        </div>
-        {confirm === 'release' && <Confirm text={`¿Rescindir el contrato de ${p.short}? Pagarás la mitad de lo que le queda.`} onYes={async () => { setConfirm(null); const m = await call<string>('release', { pid: p.id }); onMsg(m, true); }} onNo={() => setConfirm(null)} />}
-      </section>
+        {open === 'renew' && (
+          <Modal title={`Renovar a ${p.short}`} onClose={close}>
+            <p className="small muted">Cobra {money(p.wage)} al año hasta {p.contract + 1}. Pide {money(p.renewDemand)}.</p>
+            <div className="offrow"><span>Sueldo al año</span><MoneyInput v={wage} onChange={setWage} step={wage >= 5e6 ? 250000 : 50000} /></div>
+            {yearsSel}
+            {say && <p className="small warn">{say}</p>}
+            <button onClick={() => run('renew', { pid: p.id, wage, years })}>Ofrecer {money(wage)} · {years} año{years > 1 ? 's' : ''}</button>
+            <button className="sec" onClick={close}>Cancelar</button>
+          </Modal>
+        )}
+        {open === 'sell' && (
+          <Modal title={p.listed ? `${p.short} está en venta` : `Vender a ${p.short}`} onClose={close}>
+            <p className="small muted">{p.listed ? 'Las ofertas llegan a Mercado › Ofertas.' : `Vale ${money(p.value)}. Si lo pones en venta, los clubes interesados harán ofertas y tú decides.`}</p>
+            <button onClick={async () => { await call('setListed', { pid: p.id, listed: !p.listed }); close(); onMsg(p.listed ? 'Ya no está en venta.' : 'En venta: llegarán ofertas.', true); }}>{p.listed ? 'Quitar de la venta' : 'Poner en venta'}</button>
+            <button className="sec" onClick={close}>Cancelar</button>
+          </Modal>
+        )}
+        {open === 'loan' && (
+          <Modal title={`Ceder a ${p.short}`} onClose={close}>
+            {!p.window ? <p className="muted">El mercado está cerrado: podrás cederlo en enero o en verano. Lo tienes apuntado en Mercado › Cesiones.</p> : p.suitors.length === 0 ? <p className="muted">Ahora mismo ningún club le daría minutos. Prueba otra semana.</p> : <p className="small muted">Hasta final de temporada. Si juega, crecerá más que en tu banquillo.</p>}
+            <div className="stackb">
+              {p.suitors.map((c) => (
+                <button key={c.id} className="sec loanbtn" onClick={() => run('loanOut', { pid: p.id, clubId: c.id })}><b>{c.name}</b><small>{c.comp} · {c.role} · paga el {Math.round(c.share * 100)} % del sueldo</small></button>
+              ))}
+            </div>
+            {say && <p className="small warn">{say}</p>}
+            <button className="sec" onClick={close}>Cancelar</button>
+          </Modal>
+        )}
+        {open === 'release' && <Confirm text={`¿Rescindir el contrato de ${p.short}? Le pagarás ${money(p.releaseCost)} de indemnización.`} onYes={() => { setOpen(null); void call<string>('release', { pid: p.id }).then((m) => onMsg(m, true)).catch((e: Error) => onMsg(e.message, false)); }} onNo={close} />}
+      </>
     );
   }
+  const no = p.interest && !p.interest.ok ? p.interest.why : null;
   return (
-    <section className="actions">
-      {!p.window && <p className="small muted">El mercado está cerrado (abre del 1 de julio al 1 de septiembre y en enero).</p>}
-      {p.interest && !p.interest.ok && <p className="small warn">{p.interest.why}</p>}
-      <div className="row tight">
-        <span>{p.club ? 'Traspaso' : 'Agente libre'}</span>
-        {p.club && <MoneyInput v={fee} onChange={setFee} step={250000} />}
-        {p.club && <span className="small muted">piden {money(p.ask)}</span>}
-      </div>
-      <div className="row tight">
-        <span>Sueldo</span>
-        <MoneyInput v={wage} onChange={setWage} step={50000} />
-        <span className="small muted">quiere {money(p.demand)}</span>
-        <select value={years} onChange={(e) => setYears(Number(e.target.value))}>{[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y} año{y > 1 ? 's' : ''}</option>)}</select>
-      </div>
-      <button disabled={!p.window} onClick={async () => {
-        const r = await call<{ ok: boolean; msg: string; counterFee?: number; counterWage?: number }>('buy', { pid: p.id, fee: p.club ? fee : 0, wage, years });
-        if (r.counterFee) setFee(r.counterFee);
-        if (r.counterWage) setWage(r.counterWage);
-        onMsg(r.msg, r.ok);
-      }}>Hacer oferta</button>
-    </section>
+    <>
+      {!p.window ? <p className="small muted">Mercado cerrado: abre en verano (del 1 de julio al 1 de septiembre) y en enero.</p> : (
+        <div className="pacts">
+          <button onClick={() => setOpen('offer')} disabled={!!no}>Hacer oferta</button>
+          {p.loanTerms?.ok && <button className="sec" onClick={() => setOpen('loanin')}>Pedir cedido</button>}
+        </div>
+      )}
+      {no && <p className="small warn">{no}</p>}
+      {p.pre && (p.pre.ok ? <div className="pacts"><button onClick={() => { setWage(p.pre!.wage); setOpen('pre'); }}>Fichar gratis para julio</button></div> : p.pre.why && !p.nextClub ? <p className="small muted">{p.pre.why}</p> : null)}
+      {open === 'pre' && p.pre && (
+        <Modal title={`${p.short}, para la próxima temporada`} onClose={close}>
+          <p className="small muted">Acaba contrato en junio: no hay que pagar a su club. Quiere {money(p.pre.wage)} al año{p.pre.bonus ? ` y ${money(p.pre.bonus)} de prima al firmar` : ''}. Llegará el 1 de julio.</p>
+          <div className="offrow"><span>Sueldo al año</span><MoneyInput v={wage} onChange={setWage} step={wage >= 5e6 ? 250000 : 50000} /></div>
+          {yearsSel}
+          {say && <p className="small warn">{say}</p>}
+          <button onClick={() => run('preSign', { pid: p.id, wage, years })}>Firmar para julio</button>
+          <button className="sec" onClick={close}>Cancelar</button>
+        </Modal>
+      )}
+      {open === 'offer' && (
+        <Modal title={`Oferta por ${p.short}`} onClose={close}>
+          {cash && <p className="small muted">Tienes {money(cash.budget)} para fichar y {money(cash.wageRoom)} al año para sueldos.</p>}
+          {p.club && <div className="offrow"><span>Traspaso<small>piden {money(p.ask)}</small></span><MoneyInput v={fee} onChange={setFee} step={fee >= 2e7 ? 1000000 : 250000} /></div>}
+          <div className="offrow"><span>Sueldo al año<small>quiere {money(p.demand)}</small></span><MoneyInput v={wage} onChange={setWage} step={wage >= 5e6 ? 250000 : 50000} /></div>
+          {yearsSel}
+          {cash && p.club && fee > cash.budget && <p className="small warn">El traspaso se pasa de tu presupuesto.</p>}
+          {cash && wage > cash.wageRoom && <p className="small warn">Ese sueldo no te cabe en el límite salarial.</p>}
+          {say && <p className="small warn">{say}</p>}
+          <button onClick={() => run('buy', { pid: p.id, fee: p.club ? fee : 0, wage, years })}>Enviar oferta</button>
+          <button className="sec" onClick={close}>Cancelar</button>
+        </Modal>
+      )}
+      {open === 'loanin' && (
+        <Modal title={`Pedir cedido a ${p.short}`} onClose={close}>
+          <p>Hasta final de temporada. Pagas {p.loanTerms?.fee ? money(p.loanTerms.fee) : 'nada'} por la cesión y su sueldo, {money(p.wage)} al año.</p>
+          <label className="row"><input type="checkbox" checked={opt} onChange={(e) => setOpt(e.target.checked)} /> Con opción de compra: {money(p.optionFee)}</label>
+          {say && <p className="small warn">{say}</p>}
+          <button onClick={() => run('loanIn', { pid: p.id, option: opt })}>Pedir cesión</button>
+          <button className="sec" onClick={close}>Cancelar</button>
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -493,23 +600,25 @@ export function MoneyInput({ v, onChange, step }: { v: number; onChange: (v: num
 }
 
 /* ================= Competición ================= */
-export type WorldInfo = { l1: string; l1Short: string; l2: string | null; l2Short: string | null; hasL2: boolean; cup: string; cupShort: string; countryEs: string; mode: string; rel1: number; rel2: number; up2Direct: number; playoff: boolean; pool: string | null; euro: [number, number, number]; foreign: { id: number; name: string; short: string; country: string | null; tier: number }[] };
+export type WorldInfo = ReturnType<typeof import('../core/queries').worldInfo>;
 export function useWorld() {
   return useData<WorldInfo>('world', {}, []).data;
 }
-export function CompetitionScreen({ nav, myComp }: { nav: Nav; myComp: number }) {
+export function CompetitionScreen({ nav, myComp, myEuro }: { nav: Nav; myComp: number; myEuro: number | null }) {
   const [comp, setComp] = useSticky<number>('comp', myComp);
-  const [view, setView] = useSticky<'table' | 'results' | 'leaders' | 'teams'>('compView', 'table');
+  const [view, setView] = useSticky<'table' | 'results' | 'leaders' | 'teams' | 'xi'>('compView', 'table');
   const w = useWorld();
   if (!w) return <Loading />;
   const tabs: [string, string][] = [['1', w.l1Short]];
   if (w.hasL2 && w.l2Short) tabs.push(['2', w.l2Short]);
   tabs.push(['3', w.cupShort]);
+  const isEuro = comp >= 10 && comp <= 12;
+  if (w.euroComps.length) tabs.push([isEuro ? String(comp) : 'e', 'Europa']);
   if (w.foreign.length) tabs.push([comp >= 100 ? String(comp) : 'f', 'Otras ligas']);
   const isForeign = comp >= 100;
   return (
     <div>
-      <Tabs value={isForeign ? String(comp) : String(comp)} onChange={(v) => setComp(v === 'f' ? w.foreign[0]!.id : Number(v))} options={tabs} />
+      <Tabs value={String(comp)} onChange={(v) => setComp(v === 'f' ? w.foreign[0]!.id : v === 'e' ? myEuro ?? 10 : Number(v))} options={tabs} />
       {isForeign && (
         <select value={comp} onChange={(e) => setComp(Number(e.target.value))}>
           {w.foreign.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -517,18 +626,19 @@ export function CompetitionScreen({ nav, myComp }: { nav: Nav; myComp: number })
       )}
       {isForeign ? (
         <>
-          <Tabs value={view === 'leaders' || view === 'teams' ? 'table' : view} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas']]} />
+          <Tabs value={view === 'results' ? view : 'table'} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas']]} />
           {view !== 'results' && <TableView comp={comp} nav={nav} />}
           {view === 'results' && <RoundsView comp={comp} nav={nav} />}
           <p className="small muted">Liga simulada en modo rápido (resultados sin estadísticas de jugadores). Sus jugadores están en el mercado.</p>
         </>
-      ) : comp === 3 ? <CupScreen nav={nav} /> : (
+      ) : isEuro ? <EuroScreen w={w} comp={comp} setComp={setComp} nav={nav} /> : comp === 3 ? <CupScreen nav={nav} w={w} /> : (
         <>
-          <Tabs value={view} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas'], ['leaders', 'Líderes'], ['teams', 'Equipos']]} />
+          <Tabs value={view} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas'], ['leaders', 'Líderes'], ['xi', 'Once'], ['teams', 'Equipos']]} />
           {view === 'table' && <TableView comp={comp} nav={nav} />}
           {view === 'results' && <RoundsView comp={comp} nav={nav} />}
           {view === 'leaders' && <LeadersView comp={comp} nav={nav} />}
           {view === 'teams' && <TeamStatsView comp={comp} nav={nav} />}
+          {view === 'xi' && <BestXI comp={comp} nav={nav} />}
         </>
       )}
     </div>
@@ -542,11 +652,12 @@ function TableView({ comp, nav }: { comp: number; nav: Nav }) {
   if (!data || !w) return <Loading error={error} />;
   const n = data.length;
   const [cl, el, co] = w.euro;
-  const zone = (pos: number) => comp >= 100 ? (pos === 1 ? 'ucl' : '') : comp === 1
+  const euro = comp >= 10 && comp <= 12;
+  const zone = (pos: number) => euro ? (pos <= 8 ? 'ucl' : pos <= 24 ? 'uecl' : '') : comp >= 100 ? (pos === 1 ? 'ucl' : '') : comp === 1
     ? (pos <= cl ? 'ucl' : pos <= cl + el ? 'uel' : pos <= cl + el + co ? 'uecl' : w.rel1 && pos > n - w.rel1 ? 'down' : '')
     : pos <= w.up2Direct ? 'up' : w.playoff && pos <= w.up2Direct + 4 ? 'po' : w.rel2 && pos > n - w.rel2 ? 'down' : '';
-  const legend = comp >= 100 ? '' : comp === 1
-    ? [cl ? `Champions (1-${cl})` : '', el ? `Europa League (${cl + 1}-${cl + el})` : '', co ? `Conference (${cl + el + co})` : '', w.rel1 ? `descenso (${n - w.rel1 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.'
+  const legend = euro ? 'Del 1 al 8, a octavos. Del 9 al 24, play-off. El resto, eliminados.' : comp >= 100 ? '' : comp === 1
+    ? [cl ? `Champions (1-${cl})` : '', el ? `Europa League (${cl + 1}-${cl + el})` : '', co ? `Conference (${cl + el + co})` : '', el ? `el campeón de la ${w.cupShort}, a la Europa League` : '', w.rel1 ? `descenso (${n - w.rel1 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.'
     : [`Ascenso directo (1-${w.up2Direct})`, w.playoff ? `play-off (${w.up2Direct + 1}-${w.up2Direct + 4})` : '', w.rel2 ? `descenso a ${w.pool} (${n - w.rel2 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.';
   return (
     <>
@@ -561,8 +672,7 @@ function TableView({ comp, nav }: { comp: number; nav: Nav }) {
         { key: 'gc', label: 'GC', value: (r) => r.gc },
         { key: 'dg', label: 'DG', value: (r) => r.gf - r.gc },
         { key: 'pts', label: 'Pts', value: (r) => r.pts, render: (r) => <b>{r.pts}</b> },
-        { key: 'xg', label: 'xG', value: (r) => r.xgf, render: (r) => f1(r.xgf) },
-        { key: 'xga', label: 'xGC', value: (r) => r.xga, render: (r) => f1(r.xga) },
+        ...(comp < 10 ? [{ key: 'xg', label: 'xG', value: (r: TRow) => r.xgf, render: (r: TRow) => f1(r.xgf) }, { key: 'xga', label: 'xGC', value: (r: TRow) => r.xga, render: (r: TRow) => f1(r.xga) }] : []),
         { key: 'f', label: 'Racha', value: (r) => r.form, render: (r) => <span className="form">{r.form.split('').map((c, i) => <i key={i} className={c}>{c}</i>)}</span> },
       ]} />
       {legend && <p className="small muted">{legend}</p>}
@@ -633,7 +743,84 @@ function TeamStatsView({ comp, nav }: { comp: number; nav: Nav }) {
 }
 
 type Cup = ReturnType<typeof import('../core/queries').cupView>;
-function CupScreen({ nav }: { nav: Nav }) {
+function EuroScreen({ w, comp, setComp, nav }: { w: WorldInfo; comp: number; setComp: (c: number) => void; nav: Nav }) {
+  const [view, setView] = useSticky<'table' | 'ko' | 'results'>('euroView', 'table');
+  const c = w.euroComps.find((x) => x.id === comp);
+  return (
+    <>
+      <Tabs value={String(comp)} onChange={(v) => setComp(Number(v))} small options={w.euroComps.map((x) => [String(x.id), x.short] as [string, string])} />
+      <Tabs value={view} onChange={setView} small options={[['table', 'Fase de liga'], ['ko', 'Eliminatorias'], ['results', 'Jornadas']]} />
+      {view === 'table' && <TableView comp={comp} nav={nav} />}
+      {view === 'results' && <RoundsView comp={comp} nav={nav} />}
+      {view === 'ko' && <Bracket comp={comp} nav={nav} />}
+      <p className="small muted">La final se juega en {c?.final}. Tus partidos se juegan con el motor; los demás, en modo rápido.</p>
+    </>
+  );
+}
+type Br = ReturnType<typeof import('../core/queries').euroBracket>;
+function Bracket({ comp, nav }: { comp: number; nav: Nav }) {
+  const { data, error } = useData<Br>('bracket', { comp }, [comp]);
+  if (!data) return <Loading error={error} />;
+  if (!data.length) return <p className="muted">El cuadro sale al acabar la fase de liga.</p>;
+  return (
+    <>
+      {[...data].reverse().map((r) => (
+        <section key={r.name}>
+          <h3>{r.name}</h3>
+          <div className="ties">
+            {r.ties.map((t) => (
+              <div key={t.legs[0]!.id} className={`tie ${t.me ? 'me' : ''}`}>
+                {([t.a, t.b] as const).map((c, k) => (
+                  <div key={c.id} className={`tap ${t.winner === c.id ? 'won' : t.winner ? 'lost' : ''}`} onClick={() => nav.club(c.id)}>
+                    <Shirt kit={c.kit} size={20} /><span>{c.name}</span>
+                    {t.legs.map((l, i) => <small key={l.id}>{l.hg === null ? '·' : t.legs.length > 1 && i === 0 ? (k === 0 ? l.ag : l.hg) : k === 0 ? l.hg : l.ag}</small>)}
+                    <b>{t.total ? t.total[k] : ''}{t.pens ? <sup>{t.pens[k]}</sup> : null}</b>
+                  </div>
+                ))}
+                {!t.winner && <div className="small muted">{t.legs.map((l) => l.date).join(' y ')}</div>}
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
+type XI = ReturnType<typeof import('../core/queries').bestXI>;
+/** El once de la jornada y el de la temporada. */
+function BestXI({ comp, nav }: { comp: number; nav: Nav }) {
+  const rounds = useData<Rounds>('results', { comp, round: null }, [comp]).data;
+  const [mode, setMode] = useState<'round' | 'season'>('round');
+  const [pick, setPick] = useState<number | null>(null);
+  const round = pick ?? rounds?.round ?? 1;
+  const { data, error } = useData<XI>('bestXI', { comp, round: mode === 'round' ? round : null }, [comp, mode, round]);
+  const ROWS = [['LW', 'ST', 'RW'], ['CDM', 'CAM', 'CM'], ['LB', 'CB', 'CB', 'RB'], ['GK']];
+  if (!data || !rounds) return <Loading error={error} />;
+  const left = [...data];
+  const take = (slot: string) => { const i = left.findIndex((p) => p.slot === slot); return i >= 0 ? left.splice(i, 1)[0]! : null; };
+  return (
+    <section>
+      <div className="row tight">
+        <Tabs value={mode} onChange={setMode} small options={[['round', 'De la jornada'], ['season', 'De la temporada']]} />
+        {mode === 'round' && <select value={round} onChange={(e) => setPick(Number(e.target.value))}>{rounds.rounds.map((r) => <option key={r.round} value={r.round}>{r.label}</option>)}</select>}
+      </div>
+      {data.length < 11 ? <p className="muted">{mode === 'round' ? 'Esa jornada aún no se ha jugado.' : 'Todavía es pronto: hacen falta más jornadas.'}</p> : (
+        <div className="xi">
+          {ROWS.map((row, i) => (
+            <div key={i}>{row.map((slot, k) => { const p = take(slot); return p ? (
+              <button key={k} className={p.me ? 'me' : ''} onClick={() => nav.player(p.id)}>
+                <Rating v={p.r} /><b>{p.short}</b><small>{p.club}{p.g ? ` ⚽${p.g > 1 ? p.g : ''}` : ''}{p.a ? ` 🅰${p.a > 1 ? p.a : ''}` : ''}</small>
+              </button>
+            ) : null; })}</div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CupScreen({ nav, w }: { nav: Nav; w: WorldInfo }) {
   const { data, error } = useData<Cup>('cup', {}, []);
   if (!data) return <Loading error={error} />;
   return (
@@ -644,7 +831,7 @@ function CupScreen({ nav }: { nav: Nav }) {
           <FixtureList list={r.games} onOpen={nav.match} />
         </section>
       ))}
-      <p className="small muted">Eliminatorias a partido único; en las primeras rondas juega en casa el de menor categoría. Si hay empate, prórroga y penaltis. Final en La Cartuja.</p>
+      <p className="small muted">Eliminatorias a partido único; en las primeras rondas juega en casa el de menor categoría. Si hay empate, prórroga y penaltis. Final en {w.cupFinal}.</p>
     </div>
   );
 }
@@ -662,7 +849,7 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
     <div>
       <Back onBack={nav.back} />
       <section className="hero">
-        <div className="small muted">{data.compName} · {data.label} · {data.date}</div>
+        <div className="small muted">{data.compName} · {data.label} · {data.date}{data.agg ? ` · ida ${data.agg[0]}-${data.agg[1]}` : ''}</div>
         <div className="vsline big">
           <span className="tm tap" onClick={() => nav.club(data.home.id)}><Shirt kit={data.home.kit} size={30} /><b>{data.home.name}</b></span>
           <span className="vs"><b className="score">{data.hg}-{data.ag}</b>{data.hp !== null && <small> ({data.hp}-{data.ap} pen.)</small>}</span>
@@ -681,12 +868,12 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
             return (
               <div key={l} className="cmpline">
                 <span>{k === 'xg' ? f2(a) : f0(a)}{u}</span>
-                <div><small>{l}</small><div className="dual"><i className="l" style={{ width: `${(a / Math.max(1e-9, a + b)) * 100}%`, background: data.home.kit.shirt }} /><i className="r" style={{ width: `${(b / Math.max(1e-9, a + b)) * 100}%`, background: data.away.kit.shirt }} /></div></div>
+                <div><small>{l}</small><div className="dual"><i className="l" style={{ width: `${(a / Math.max(1e-9, a + b)) * 100}%`, background: barColor(data.home.kit.shirt) }} /><i className="r" style={{ width: `${(b / Math.max(1e-9, a + b)) * 100}%`, background: barColor(data.away.kit.shirt) }} /></div></div>
                 <span>{k === 'xg' ? f2(b) : f0(b)}{u}</span>
               </div>
             );
           })}
-          {st?.xg && <XgFlow flow={st.xg} home={data.home.kit.shirt} away={data.away.kit.shirt} />}
+          {st?.xg && <XgFlow flow={st.xg} home={barColor(data.home.kit.shirt)} away={barColor(data.away.kit.shirt)} />}
         </section>
       )}
       {tab === 'players' && (
@@ -779,6 +966,7 @@ export function ClubScreen({ id, nav }: { id: number; nav: Nav }) {
           {data.hist.length === 0 && <p className="muted small">Aún no ha terminado ninguna temporada.</p>}
           <ul className="plain">{data.hist.map((h) => <li key={`${h.season}-${h.comp_id}`}>{seasonLabel(h.season)}: {h.pos}º en {h.compName} ({h.pts} pts)</li>)}</ul>
           {data.cups.length > 0 && <p>🏆 Copa: {data.cups.map((s) => seasonLabel(s)).join(', ')}</p>}
+          {data.euroCups.map((e) => <p key={`${e.name}${e.season}`}>🏆 {e.name}: {seasonLabel(e.season)}</p>)}
         </section>
       )}
     </div>
@@ -794,14 +982,50 @@ function CalendarView({ clubId, nav }: { clubId: number; nav: Nav }) {
 /* ================= Mercado ================= */
 type SP = ReturnType<typeof import('../core/queries').searchPlayers>[number];
 export function MarketScreen({ nav }: { nav: Nav }) {
-  const [tab, setTab] = useSticky<'search' | 'offers' | 'moves'>('mkTab', 'search');
+  const [tab, setTab] = useSticky<'rec' | 'search' | 'watch' | 'loans' | 'offers' | 'moves'>('mkTab', 'rec');
+  const { data: cash } = useData<ReturnType<typeof import('../core/queries').moneyOf>>('money', {}, []);
   return (
     <div>
-      <Tabs value={tab} onChange={setTab} options={[['search', 'Buscar'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
+      {cash && (
+        <div className="budget">
+          <div><small>Para fichar</small><b className={cash.budget < 5e5 ? 'low' : ''}>{money(cash.budget)}</b></div>
+          <div><small>Libre para sueldos</small><b className={cash.wageRoom <= 0 ? 'low' : ''}>{money(cash.wageRoom)}<span className="small muted">/año</span></b></div>
+          {!cash.window && <p className="small muted">Mercado cerrado: abre en verano y en enero. Mientras, puedes seguir a jugadores, renovar y, desde enero, firmar a quien acabe contrato.</p>}
+        </div>
+      )}
+      <Tabs value={tab} onChange={setTab} options={[['rec', 'Recomendados'], ['search', 'Buscar'], ['watch', 'Seguimiento'], ['loans', 'Cesiones'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
+      {tab === 'rec' && <Recommended nav={nav} />}
       {tab === 'search' && <Search nav={nav} />}
+      {tab === 'watch' && <WatchView nav={nav} />}
+      {tab === 'loans' && <LoansView nav={nav} />}
       {tab === 'offers' && <Offers nav={nav} />}
       {tab === 'moves' && <Moves nav={nav} />}
     </div>
+  );
+}
+
+type Rec = ReturnType<typeof import('../core/queries').recommended>;
+function Recommended({ nav }: { nav: Nav }) {
+  const { data, error } = useData<Rec>('recommended', {}, []);
+  if (!data) return <Loading error={error} />;
+  return (
+    <>
+      <p className="small muted">Lo que más falta te hace, con gente que puedes pagar y que querría venir.</p>
+      {data.groups.map((g) => (
+        <section key={g.pos} className="recg">
+          <h3>{POS_NAME[g.pos]} <span className="chip mini">{g.starter ? 'Titular' : 'Recambio'}</span></h3>
+          <p className="small muted">{g.why}</p>
+          {g.list.length === 0 && <p className="small">Nadie que lo mejore entra ahora en tu presupuesto.</p>}
+          {g.list.map((x) => (
+            <button key={x.id} className="recp" onClick={() => nav.player(x.id)}>
+              <Ovr v={x.v} />
+              <span className="ri"><b>{x.short}</b><small>{x.club} · {x.age} años{x.pot > x.ovr + 1 ? ` · pot. ${x.pot}` : ''}{x.cupo === 'EXT' ? ' · EXT' : ''}</small></span>
+              <span className="rm"><b>{x.fee ? money(x.fee) : 'Libre'}</b><small>{money(x.wage)}/año</small></span>
+            </button>
+          ))}
+        </section>
+      ))}
+    </>
   );
 }
 
@@ -819,26 +1043,27 @@ function Search({ nav }: { nav: Nav }) {
       </div>
       <div className="filters">
         <select value={q.where} onChange={(e) => setQ({ ...q, where: e.target.value as typeof q.where })}>
-          <option value="all">Mi país</option><option value="l1">1.ª división</option><option value="l2">2.ª división</option><option value="foreign">Resto del mundo</option>{(world?.foreign ?? []).map((f) => <option key={f.id} value={`c${f.id}`}>{f.name}</option>)}<option value="free">Agentes libres</option><option value="listed">Transferibles</option>
+          <option value="all">Mi país</option><option value="l1">1.ª división</option><option value="l2">2.ª división</option><option value="foreign">Resto del mundo</option>{(world?.foreign ?? []).map((f) => <option key={f.id} value={`c${f.id}`}>{f.name}</option>)}<option value="free">Agentes libres</option><option value="listed">En venta (rebajados)</option><option value="ending">Acaban contrato</option>
         </select>
         <select value={q.minOvr} onChange={(e) => setQ({ ...q, minOvr: Number(e.target.value) })}>
-          <option value={0}>Cualquier media</option>{[60, 65, 70, 75, 80, 85].map((v) => <option key={v} value={v}>Media ≥ {v}</option>)}
+          <option value={0}>Media</option>{[60, 65, 70, 75, 80, 85].map((v) => <option key={v} value={v}>Desde {v}</option>)}
         </select>
         <select value={q.maxAge} onChange={(e) => setQ({ ...q, maxAge: Number(e.target.value) })}>
-          <option value={0}>Cualquier edad</option>{[21, 23, 25, 28, 31].map((v) => <option key={v} value={v}>≤ {v} años</option>)}
+          <option value={0}>Edad</option>{[21, 23, 25, 28, 31].map((v) => <option key={v} value={v}>≤ {v} años</option>)}
         </select>
         <select value={q.maxValue} onChange={(e) => setQ({ ...q, maxValue: Number(e.target.value) })}>
-          <option value={0}>Cualquier valor</option>{[5e5, 1e6, 3e6, 5e6, 1e7, 2e7, 5e7].map((v) => <option key={v} value={v}>≤ {money(v)}</option>)}
+          <option value={0}>Precio</option>{[5e5, 1e6, 3e6, 5e6, 1e7, 2e7, 5e7].map((v) => <option key={v} value={v}>≤ {money(v)}</option>)}
         </select>
       </div>
       {!data ? <Loading error={error} /> : (
         <Table id="search" rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} page={60} cols={[
-          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span>{r.short}{r.listed ? ' 💲' : ''}</span> },
+          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span>{r.short}{r.listed ? ' 💲' : ''}{r.next ? ' 👋' : ''}</span> },
           { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} /> },
           { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
           { key: 'pot', label: 'Pot', value: (r) => r.pot },
           { key: 'age', label: 'Edad', value: (r) => r.age },
           { key: 'club', label: 'Club', left: true, value: (r) => r.club ?? 'Libre' },
+          ...(q.where === 'listed' || q.where === 'ending' ? [{ key: 'ask', label: 'Piden', value: (r: SP) => r.ask, render: (r: SP) => <b className={r.ask < r.value * 0.8 ? 'good' : ''}>{money(r.ask)}</b> }] : []),
           { key: 'val', label: 'Valor', value: (r) => r.value, render: (r) => money(r.value) },
           { key: 'cupo', label: 'Cupo', value: (r) => r.cupo, render: (r) => <Cupo c={r.cupo} /> },
         ]} />
@@ -849,8 +1074,12 @@ function Search({ nav }: { nav: Nav }) {
 
 type Off = ReturnType<typeof import('../core/queries').offers>[number];
 function Offers({ nav }: { nav: Nav }) {
-  const { data, error, reload } = useData<Off[]>('offers', {}, []);
+  const { data, error } = useData<Off[]>('offers', {}, []);
   const [msg, setMsg] = useState<string | null>(null);
+  const answer = async (id: number, accept: boolean) => {
+    try { setMsg(await call<string>('acceptOffer', { id, accept })); } catch (e) { setMsg((e as Error).message); }
+    notifyChange();
+  };
   if (!data) return <Loading error={error} />;
   return (
     <section>
@@ -859,8 +1088,8 @@ function Offers({ nav }: { nav: Nav }) {
         <div key={o.id} className="offer">
           <div><b className="tap" onClick={() => nav.player(o.player_id)}>{o.short}</b> · {o.club} ofrece <b>{money(o.fee)}</b> <span className="muted small">(valor {money(o.value)})</span></div>
           <div className="row tight">
-            <button className="small-btn" onClick={async () => { setMsg(await call<string>('acceptOffer', { id: o.id, accept: true })); reload(); notifyChange(); }}>Aceptar</button>
-            <button className="sec small-btn" onClick={async () => { setMsg(await call<string>('acceptOffer', { id: o.id, accept: false })); reload(); }}>Rechazar</button>
+            <button className="small-btn" onClick={() => answer(o.id, true)}>Aceptar</button>
+            <button className="sec small-btn" onClick={() => answer(o.id, false)}>Rechazar</button>
           </div>
         </div>
       ))}
@@ -873,17 +1102,16 @@ type Mv = ReturnType<typeof import('../core/queries').transfers>[number];
 function Moves({ nav }: { nav: Nav }) {
   const { data, error } = useData<Mv[]>('transfers', {}, []);
   if (!data) return <Loading error={error} />;
-  void nav;
   return (
     <section>
       {data.length === 0 && <p className="muted">Aún no hay movimientos esta temporada.</p>}
       <div className="lineup">
         {data.map((t) => (
-          <div key={t.id} className="lrow">
+          <div key={t.id} className="lrow tap" onClick={() => nav.player(t.player_id)}>
             <span className="small muted">{t.date}</span>
             <span className="nm">{t.short} <small className="muted">({t.ovr})</small></span>
             <span className="small">{t.from_c ?? 'Libre'} → {t.to_c ?? 'Libre'}</span>
-            <b className="small">{t.fee ? money(t.fee) : t.kind}</b>
+            <b className="small">{t.kind === 'cesion' ? 'Cesión' : t.fee ? money(t.fee) : t.kind === 'rescision' ? 'Rescisión' : 'Libre'}</b>
           </div>
         ))}
       </div>
