@@ -50,7 +50,7 @@ for (let s = 0; s < seasons; s++) {
   console.log('1.ª:', t1.slice(0, 5).map((x) => `${x.short} ${x.pts}`).join(', '), '…', t1.slice(-3).map((x) => `${x.short} ${x.pts}`).join(', '));
   if (t2.length) console.log('2.ª:', t2.slice(0, 6).map((x) => `${x.short} ${x.pts}`).join(', '));
   console.log('Goleadores:', Q.leaders(db, 1, 'goals').slice(0, 5).map((l) => `${l.short} (${l.club}) ${l.v}`).join(', '));
-  const g = db.rows<{ g: number; n: number }>('SELECT SUM(hg + ag) AS g, COUNT(*) AS n FROM fixture WHERE comp_id = 1 AND played = 1 AND label IS NULL')[0]!;
+  const g = db.rows<{ g: number; n: number }>('SELECT SUM(hg + ag) AS g, COUNT(*) AS n FROM fixture WHERE comp_id = 1 AND played = 1 AND label IS NULL AND stats IS NOT NULL')[0]!;
   console.log('goles/partido 1.ª:', (g.g / g.n).toFixed(2));
   const fx = db.rows<{ g: number; n: number }>('SELECT SUM(hg + ag) AS g, COUNT(*) AS n FROM fixture WHERE comp_id >= 100 AND played = 1')[0]!;
   if (fx.n) console.log('ligas extranjeras (rápidas):', fx.n, 'partidos,', (fx.g / fx.n).toFixed(2), 'goles/partido');
@@ -61,7 +61,13 @@ for (let s = 0; s < seasons; s++) {
   }
   const fin = Q.cupView(db).at(-1)?.games[0];
   if (fin) console.log('Final de Copa:', fin.home.short, fin.hg, '-', fin.ag, fin.away.short);
-  console.log('Fichajes IA:', db.rows("SELECT COUNT(*) n FROM transfer WHERE kind = 'traspaso'")[0]);
+  console.log('Movimientos:', JSON.stringify(db.rows("SELECT season, kind, COUNT(*) n, ROUND(SUM(fee)/1e6) m, ROUND(MAX(fee)/1e6) mx FROM transfer GROUP BY season, kind")));
+  for (const e of [10, 11, 12]) {
+    const k = db.rows<any>("SELECT f.label, f.hg, f.ag, f.hp, f.ap, h.short AS h, a.short AS a FROM fixture f JOIN club h ON h.id = f.home_id JOIN club a ON a.id = f.away_id WHERE f.season = (SELECT season FROM universe) AND f.comp_id = ? AND f.round >= 14 ORDER BY f.round", [e]);
+    console.log(e, 'liga:', Q.table(db, e).slice(0, 8).map((x) => `${x.short} ${x.pts}`).join(', '), '|', k.map((f) => `${f.label}: ${f.h} ${f.hg}-${f.ag} ${f.a}${f.hp !== null ? ` (${f.hp}-${f.ap})` : ''}`).join(' · '));
+  }
+  console.log('Presupuestos 1.ª (M€):', db.rows<any>('SELECT short, level, ROUND(budget/1e6) b, ROUND(wage_budget/1e6) w, (SELECT ROUND(SUM(wage)/1e6) FROM player WHERE club_id = club.id) s, (SELECT COUNT(*) FROM player WHERE club_id = club.id) n FROM club WHERE comp_id = 1 ORDER BY level DESC').map((c) => `${c.short} n${c.level} ${c.b}M ${c.s}/${c.w} x${c.n}`).join(', '));
+  console.log('plantillas:', JSON.stringify(db.rows('SELECT MIN(n) mn, MAX(n) mx, AVG(n) av FROM (SELECT COUNT(*) n FROM player WHERE club_id IS NOT NULL AND retired=0 AND loan_ext IS NULL GROUP BY club_id)')), 'medias:', JSON.stringify(db.rows('SELECT MAX(ovr) mx, SUM(ovr>=85) a85, SUM(ovr>=80) a80, SUM(ovr>=75) a75, COUNT(*) n FROM player WHERE retired=0')), 'BD MB:', (Number(db.rows<any>('PRAGMA page_count')[0]!.page_count) * 4096 / 1e6).toFixed(1));
   t0 = Date.now();
   const notes = G.nextSeason(db);
   console.log('cambio de temporada', Date.now() - t0, 'ms');
