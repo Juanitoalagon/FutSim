@@ -216,6 +216,39 @@ describe('tu club', () => {
   }, 60000);
 });
 
+describe('recomendados por puesto', () => {
+  it('para cada puesto salen jugadores que saben jugar ahí y se pueden pagar', async () => {
+    const db = await freshDb();
+    G.newGame(db, 34);
+    G.chooseClub(db, id(db, 'BET'));
+    let n = 0;
+    for (const q of ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'] as const) {
+      const r = Q.recommended(db, q), all = r.groups.flatMap((g) => g.list);
+      expect(r.at).toBe(q);
+      expect(new Set(all.map((x) => x.id)).size).toBe(all.length);
+      for (const x of all) { expect(x.positions).toContain(q); expect(x.fee).toBeLessThanOrEqual(r.money.budget); expect(x.wage).toBeLessThanOrEqual(r.money.wageRoom); }
+      for (const x of r.groups[0]!.list) expect(x.plus).toBeGreaterThan(0);
+      n += all.length;
+    }
+    expect(n).toBeGreaterThan(40);
+    expect(Q.recommended(db).groups.length).toBe(5);
+  });
+});
+
+describe('altura', () => {
+  it('los porteros inventados miden lo que un portero y la cantera enseña la altura', async () => {
+    const db = await freshDb();
+    G.newGame(db, 33);
+    const g = db.rows<{ height: number }>("SELECT height FROM player WHERE positions LIKE 'GK%'").map((p) => p.height);
+    const m = g.reduce((a, b) => a + b, 0) / g.length;
+    expect(m).toBeGreaterThan(188);
+    expect(m).toBeLessThan(192);
+    expect(Math.max(...g) - Math.min(...g)).toBeGreaterThan(10);
+    G.chooseClub(db, id(db, 'BET'));
+    for (const p of Q.academy(db).list) { expect(Number.isInteger(p.height)).toBe(true); expect(p.height).toBeGreaterThan(160); }
+  });
+});
+
 describe('encaje de las tácticas', () => {
   it('no premia ser mejor equipo, sino acertar, y el plan siempre suma si el entrenador es bueno', async () => {
     const db = await freshDb();
