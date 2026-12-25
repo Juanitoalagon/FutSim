@@ -28,7 +28,7 @@ await nav('Club'); await tab('Entrenamiento'); await wide('Entrenamiento'); awai
 await tab('Cantera'); await wide('Cantera'); await shot('g5-cantera');
 await page.locator('.prow').first().tap(); await page.waitForTimeout(300); await shot('g6-juvenil');
 await page.getByText('Subir al primer equipo').tap(); await page.waitForTimeout(800); await wide('Ficha juvenil'); await shot('g7-subido');
-await page.getByText('Entrenamiento individual').scrollIntoViewIfNeeded(); await page.getByRole('button', { name: 'Velocidad' }).tap(); await page.waitForTimeout(500); await shot('g8-plan-ind');
+await page.getByRole('tab', { name: 'Entrenar' }).tap(); await page.getByText('Entrenamiento individual').scrollIntoViewIfNeeded(); await page.getByRole('button', { name: 'Velocidad' }).tap(); await page.waitForTimeout(500); await shot('g8-plan-ind');
 await nav('Club'); await tab('Economía'); await wide('Economía'); await shot('g9-dinero');
 await nav('Mercado'); await tab('Buscar'); await page.locator('.filters select').first().selectOption('listed'); await page.waitForTimeout(800); await wide('En venta'); await shot('h1-venta');
 await page.locator('tbody tr').nth(2).tap(); await page.waitForTimeout(700); await page.locator('.star').tap(); await page.waitForTimeout(500); await shot('h2-sigue');

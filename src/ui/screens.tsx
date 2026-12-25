@@ -11,6 +11,7 @@ import {
 } from './kit';
 import type { Kit } from '../core/clubs';
 import { zonePos } from '../core/attributes';
+import { Face } from './face';
 import { CoachPlan, LoadTag, LoansView, PlayerTraining, Recap, WatchView } from './career';
 
 /* ================= Inicio ================= */
@@ -244,7 +245,7 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
   const w = useWorld();
   if (!data) return <Loading error={error} />;
   const base: Col<SquadRow>[] = [
-    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}{r.loanFrom ? ' 🔁' : ''}{r.next ? ' 👋' : ''}{r.sdev ? <em className={`sdev ${r.sdev > 0 ? 'good' : 'bad'}`}>{r.sdev > 0 ? `▲${r.sdev}` : `▼${-r.sdev}`}</em> : null}</span> },
+    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.made !== null && <Face seed={r.made} nat={r.nat} age={r.age} size={20} />}{r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}{r.loanFrom ? ' 🔁' : ''}{r.next ? ' 👋' : ''}{r.sdev ? <em className={`sdev ${r.sdev > 0 ? 'good' : 'bad'}`}>{r.sdev > 0 ? `▲${r.sdev}` : `▼${-r.sdev}`}</em> : null}</span> },
     { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} />, asc: true },
     { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
   ];
@@ -303,20 +304,30 @@ const styleEs = (st: string) => {
 
 export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
   const { data, error, reload } = useData<PD>('player', { id }, [id]);
-  const [tab, setTab] = useSticky<'attr' | 'pos' | 'stats' | 'games'>('ptab', 'attr');
+  const [tab0, setTab] = useSticky<'sum' | 'attr' | 'games' | 'train'>('ptab2', 'sum');
   const [msg, setMsg] = useState<{ t: string; ok: boolean } | null>(null);
   const [zone, setZone] = useState<string | null>(null);
+  const [field, setField] = useState(false);
+  const [allG, setAllG] = useState(false);
   if (!data) return <Loading error={error} />;
   const p = data;
   const isGk = p.positions[0] === 'GK';
   const seenPos = new Set<string>();
   const posBest = (isGk ? p.zones.filter((z) => z.pos === 'GK') : [...p.zones].filter((z) => z.pos !== 'GK').sort((a, b) => b.best - a.best)).filter((z) => !seenPos.has(z.pos) && seenPos.add(z.pos)).slice(0, 4);
+  const canTrain = p.mine && !p.loanFrom && !p.mineAway;
+  const tab = tab0 === 'train' && !canTrain ? 'sum' : tab0;
+  // lo que lleva este año, sumando todas las competiciones
+  const S = Math.max(0, ...p.seasons.map((r) => Number(r.season)));
+  const yr = p.seasons.filter((r) => Number(r.season) === S), tot = (k: string) => yr.reduce((t, r) => t + Number((r as Record<string, unknown>)[k] ?? 0), 0);
+  const gp = tot('gp'), note = gp ? yr.reduce((t, r) => t + Number(r.rating) * Number(r.gp), 0) / gp : 0;
+  const games = allG ? p.games : p.games.slice(0, 6);
   return (
     <div>
       <Back onBack={nav.back} />
       <div className="phead2">
-        <div className="pcard">
-          <Ovr v={p.ovr} big />
+        <div className={`pcard ${p.made !== null ? 'withface' : ''}`}>
+          {p.made !== null && <Face seed={p.made} nat={p.nat} age={p.age} kit={p.club?.kit} size={64} />}
+          <Ovr v={p.ovr} big={p.made === null} />
           <div className="small">{posEs(p.positions[0]!)}</div>
         </div>
         <div>
@@ -324,24 +335,26 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
           <div className="small muted">
             {p.positions.map((x) => posEs(x)).join(' / ')} · {p.age} años · {country(p.nat)} <Cupo c={p.cupo} />
           </div>
+          <div className="pbody"><b>{p.height} cm</b> · {p.foot === 'I' ? 'Zurdo' : 'Diestro'} · Pierna mala {p.weakFoot}/5</div>
           <div className="small muted">
-            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt ? ` · dorsal ${p.shirt}` : ''}
+            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt ? ` · dorsal ${p.shirt}` : ''}{p.made !== null ? ' · inventado' : ''}
           </div>
         </div>
       </div>
       {(p.injury > 0 || p.ban > 0) && <p className="warn small">{p.injury > 0 ? `${p.injuryName ?? 'Lesionado'}: ${p.injury} días de baja` : ''}{p.ban > 0 ? ` Sancionado ${p.ban} partido${p.ban > 1 ? 's' : ''}` : ''}</p>}
       {(p.loanFrom || p.loanExt) && <p className="small">{p.loanExt ? `Cedido al ${p.loanExt} (vuelve a final de temporada)` : `Cedido por el ${p.loanFrom!.name} hasta final de temporada`}</p>}
       {(p.surplus || p.nextClub) && <p className="small tagline">{p.nextClub ? (p.nextMine ? 'Ha firmado contigo: llega en julio.' : `Ha firmado con el ${p.nextClub} para la próxima temporada.`) : 'Su club no cuenta con él: sale rebajado.'}</p>}
-      <div className="kpis four">
+      <div className="pfacts">
         <div><div className="kv">{money(p.value)}</div><div className="kk">Valor</div></div>
         <div><div className="kv">{money(p.wage)}</div><div className="kk">Sueldo/año</div></div>
-        <div><div className="kv">{p.contract + 1}</div><div className="kk">Contrato</div></div>
+        <div><div className="kv">{p.contract + 1}</div><div className="kk">Fin contrato</div></div>
         <div><div className="kv">{p.pot}</div><div className="kk">Potencial</div></div>
       </div>
       <PlayerActions p={p} onMsg={(t, ok) => { setMsg({ t, ok }); reload(); notifyChange(); }} />
-      <Tabs value={tab} onChange={setTab} small options={[['attr', 'Atributos'], ['pos', 'Posiciones'], ['stats', 'Estadísticas'], ['games', 'Partidos']]} />
-      {tab === 'attr' && (
-        <section className="attrs">
+      <Tabs value={tab} onChange={setTab} small options={[['sum', 'Resumen'], ['attr', 'Atributos'], ['games', 'Partidos'], ...(canTrain ? [['train', 'Entrenar'] as ['train', string]] : [])]} />
+      {tab === 'sum' && (
+        <>
+          <section>
           <div className="cardstats">
             {isGk
               ? ([['gk_diving', 'EST'], ['gk_handling', 'PAR'], ['gk_kicking', 'SAQ'], ['gk_reflexes', 'REF'], ['reactions', 'REA'], ['gk_positioning', 'COL']] as const).map(([k, l]) => <div key={k}><b>{p.attrs[k]}</b><small>{l}</small></div>)
@@ -349,31 +362,33 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
                 <div key={k}><b>{p.card[k]}</b><small>{{ pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k]}</small></div>
               ))}
           </div>
-          {p.mine && <p className="small">Físico {p.condition} % · <LoadTag v={p.load} /> · moral {p.morale}</p>}
-          {p.progress.length > 0 && <p className="small">{p.progress.map((d, i) => <span key={i} className={d.delta > 0 ? 'good' : 'bad'}>{i ? ' · ' : ''}{d.delta > 0 ? '▲' : '▼'} {d.ovr} <small className="muted">({d.date}, {d.why})</small></span>)}</p>}
-          <p className="small muted">{p.height} cm · {p.foot === 'I' ? 'zurdo' : 'diestro'} · pierna mala {p.weakFoot} de 5</p>
-          {p.styles.length > 0 && <div className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}</div>}
-          {(isGk ? [...ATTR_GROUPS.filter(([g]) => g === 'gk'), ...ATTR_GROUPS.filter(([g]) => g !== 'gk')] : ATTR_GROUPS.filter(([g]) => g !== 'gk')).map(([g, label, keys]) => (
-            <div key={g} className="agroup">
-              <h4>{label}</h4>
-              {keys.map((k) => (
-                <div key={k} className="attr">
-                  <span>{ATTR_LABEL[k]}</span>
-                  <div className="ab"><span className={attrColor(p.attrs[k])} style={{ width: `${p.attrs[k]}%` }} /></div>
-                  <span className="av">{p.attrs[k]}</span>
-                </div>
-              ))}
-            </div>
-          ))}
-          {p.mine && !p.loanFrom && <PlayerTraining id={p.id} gk={isGk} train={p.train} weeks={p.posWeeks} onDone={reload} />}
-          {p.trend.length > 1 && <p className="small muted">Evolución de la media: {p.trend.map((t) => `${seasonLabel(t.season)} ${t.ovr}`).join(' → ')}</p>}
-        </section>
-      )}
-      {tab === 'pos' && (
-        <section>
-          <p className="small">Donde más rinde: {posBest.map((z) => `${posEs(z.pos)} ${Math.round(z.best)}`).join(' · ')}</p>
-          <p className="small muted">Media en cada zona con su mejor rol. Toca una zona para ver todos los roles.</p>
-          <svg viewBox="0 0 100 132" className="tpitch">
+            {p.styles.length > 0 && <div className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}</div>}
+            {p.mine && (
+              <div className="pstate">
+                <div><small>Físico</small><b>{p.condition} %</b></div>
+                <div><small>Cansancio</small><LoadTag v={p.load} /></div>
+                <div><small>Moral</small><b>{p.morale >= 75 ? 'Alta' : p.morale >= 50 ? 'Normal' : 'Baja'}</b></div>
+              </div>
+            )}
+          </section>
+          {(p.mine || gp > 0 || p.progress.length > 0 || p.trend.length > 1) && <section>
+            <h3>{S ? seasonLabel(S) : 'Esta temporada'}</h3>
+            {!gp ? <p className="muted small">Aún no ha jugado.</p> : (
+              <div className="pyear">
+                <div><b>{gp}</b><small>partidos</small></div>
+                {isGk ? <><div><b>{tot('saves')}</b><small>paradas</small></div><div><b>{tot('conceded')}</b><small>encajados</small></div></> : <><div><b>{tot('goals')}</b><small>goles</small></div><div><b>{tot('assists')}</b><small>asistencias</small></div></>}
+                <div><b>{f1(note)}</b><small>nota</small></div>
+              </div>
+            )}
+            {p.progress.length > 0 && <p className="small pprog">{p.progress.map((d, i) => <span key={i} className={d.delta > 0 ? 'good' : 'bad'}>{i ? ' · ' : ''}{d.delta > 0 ? '▲' : '▼'} {d.ovr} <small className="muted">({d.date}, {d.why})</small></span>)}</p>}
+            {p.trend.length > 1 && <p className="small muted">Media: {p.trend.map((t) => `${seasonLabel(t.season)} ${t.ovr}`).join(' → ')}</p>}
+          </section>}
+          <section>
+            <h3>Dónde rinde</h3>
+            <div className="pbest">{posBest.map((z) => <span key={z.pos}><Ovr v={Math.round(z.best)} /><small>{posEs(z.pos)}</small></span>)}</div>
+            {!isGk && <button className="sec" aria-expanded={field} onClick={() => setField(!field)}>{field ? 'Ocultar el campo' : 'Ver todo el campo'}</button>}
+            {field && !isGk && <p className="small muted">Su media en cada zona con el mejor rol. Toca una para ver los demás.</p>}
+          {field && !isGk && <svg viewBox="0 0 100 132" className="tpitch">
             <rect x="0" y="0" width="100" height="132" fill="#2e7a36" rx="2" />
             <rect x="2" y="2" width="96" height="128" fill="none" stroke="#fff" strokeOpacity="0.5" strokeWidth="0.5" />
             <line x1="2" y1="66" x2="98" y2="66" stroke="#fff" strokeOpacity="0.5" strokeWidth="0.5" />
@@ -391,29 +406,49 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
                 </g>
               );
             })}
-          </svg>
-          {zone && (() => {
+          </svg>}
+          {field && zone && (() => {
             const z = p.zones.find((q) => `${q.row}-${q.col}` === zone)!;
             return (
               <div className="lineup">
                 <h4>{POS_NAME[z.pos]}</h4>
                 {z.roles.map((r) => (
-                  <div key={r.key} className="lrow"><span className="nm">{r.name}</span><span className="small muted">{ROLE[r.key]!.desc}</span><b>{Math.round(r.v)}</b></div>
+                  <div key={r.key} className="an rolerow"><span>{r.name}<small className="muted">{ROLE[r.key]!.desc}</small></span><b className={attrColor(Math.round(r.v))}>{Math.round(r.v)}</b></div>
                 ))}
               </div>
             );
           })()}
-          {p.heat.some((v) => v > 0) && (
-            <>
-              <h4>Mapa de calor de la temporada (ataca hacia la derecha)</h4>
-              <HeatMap heat={p.heat} />
-            </>
-          )}
+          </section>
+        </>
+      )}
+      {tab === 'attr' && (
+        <section className="agrid">
+          {(isGk ? [...ATTR_GROUPS.filter(([g]) => g === 'gk'), ...ATTR_GROUPS.filter(([g]) => g !== 'gk')] : ATTR_GROUPS.filter(([g]) => g !== 'gk')).map(([g, label, keys]) => (
+            <div key={g}>
+              <h4>{label}</h4>
+              {keys.map((k) => <div key={k} className="an"><span>{ATTR_LABEL[k]}</span><b className={attrColor(p.attrs[k])}>{p.attrs[k]}</b></div>)}
+            </div>
+          ))}
         </section>
       )}
-      {tab === 'stats' && (
-        <section>
-          {p.seasons.length === 0 ? <p className="muted">Aún no ha jugado.</p> : (
+      {tab === 'games' && (
+        <>
+          <section>
+            <h3>Últimos partidos</h3>
+            {p.games.length === 0 && <p className="muted small">Aún no ha jugado.</p>}
+            <div className="lineup">
+              {games.map((g) => (
+                <div key={String(g.fixture_id)} className="lrow tap" onClick={() => nav.match(Number(g.fixture_id))}>
+                  <span className="nm">{g.home ? 'vs' : '@'} {String(g.vs)} <small className="muted">{String(g.hg)}-{String(g.ag)} · {String(g.date).replace(/ \d{4}$/, '')}</small></span>
+                  <span className="small">{Number(g.goals) ? `⚽${g.goals} ` : ''}{Number(g.assists) ? `🅰${g.assists} ` : ''}{Number(g.minutes)}′</span>
+                  <Rating v={Number(g.rating)} />
+                </div>
+              ))}
+            </div>
+            {p.games.length > 6 && <button className="sec" onClick={() => setAllG(!allG)}>{allG ? 'Ver menos' : `Ver los ${p.games.length}`}</button>}
+          </section>
+          {p.seasons.length > 0 && <section>
+            <h3>Por competición</h3>
             <Table id="pseasons" rows={p.seasons} rowKey={(r) => `${r.season}-${r.comp_id}-${r.club}`} cols={[
               { key: 's', label: 'Temp.', left: true, value: (r) => Number(r.season), render: (r) => `${seasonLabel(Number(r.season))} ${r.comp} ${r.club}` },
               { key: 'gp', label: 'PJ', value: (r) => Number(r.gp) },
@@ -431,24 +466,11 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
               { key: 'yc', label: '🟨', value: (r) => Number(r.yc) },
               { key: 'r', label: 'Nota', value: (r) => Number(r.rating), render: (r) => <Rating v={Number(r.rating)} /> },
             ]} />
-          )}
-        </section>
+          </section>}
+          {p.heat.some((v) => v > 0) && <section><h3>Por dónde se mueve</h3><HeatMap heat={p.heat} /><p className="small muted">Ataca hacia la derecha.</p></section>}
+        </>
       )}
-      {tab === 'games' && (
-        <section>
-          <div className="lineup">
-            {p.games.map((g) => (
-              <div key={String(g.fixture_id)} className="lrow tap" onClick={() => nav.match(Number(g.fixture_id))}>
-                <span className="small muted">{String(g.date)}</span>
-                <span className="nm">{g.home ? 'vs' : '@'} {String(g.vs)}</span>
-                <span className="small">{String(g.hg)}-{String(g.ag)}</span>
-                <span className="small">{Number(g.minutes)}′ {Number(g.goals) ? `⚽${g.goals}` : ''}{Number(g.assists) ? ` 🅰${g.assists}` : ''}</span>
-                <Rating v={Number(g.rating)} />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      {tab === 'train' && <PlayerTraining id={p.id} gk={isGk} train={p.train} weeks={p.posWeeks} onDone={reload} />}
       <Toast text={msg?.t} ok={msg?.ok} />
     </div>
   );
@@ -474,7 +496,7 @@ export function HeatMap({ heat }: { heat: number[] }) {
 }
 
 function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) => void }) {
-  const [open, setOpen] = useState<null | 'renew' | 'sell' | 'loan' | 'release' | 'offer' | 'loanin' | 'pre'>(null);
+  const [open, setOpen] = useState<null | 'out' | 'renew' | 'sell' | 'loan' | 'release' | 'offer' | 'loanin' | 'pre'>(null);
   const [opt, setOpt] = useState(true);
   const [fee, setFee] = useState(p.ask);
   const [wage, setWage] = useState(p.mine ? p.renewDemand : p.demand);
@@ -504,11 +526,19 @@ function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) =>
     return (
       <>
         <div className="pacts">
-          <button className="sec" onClick={() => setOpen('renew')}>Renovar</button>
-          <button className="sec" onClick={() => setOpen('sell')}>{p.listed ? 'En venta' : 'Vender'}</button>
-          <button className="sec" onClick={() => setOpen('loan')}>Ceder</button>
-          <button className="sec" onClick={() => setOpen('release')}>Rescindir</button>
+          <button onClick={() => setOpen('renew')}>Renovar</button>
+          <button className="sec" onClick={() => setOpen('out')}>{p.listed ? 'En venta · cambiar' : 'Vender o ceder'}</button>
         </div>
+        {open === 'out' && (
+          <Modal title={`¿Qué hacemos con ${p.short}?`} onClose={close}>
+            <div className="stackb">
+              <button className="sec loanbtn" onClick={() => setOpen('sell')}><b>{p.listed ? 'Está en venta' : 'Vender'}</b><small>{p.listed ? 'Ver o quitarlo de la venta' : `Vale ${money(p.value)}. Llegan ofertas y tú decides`}</small></button>
+              <button className="sec loanbtn" onClick={() => setOpen('loan')}><b>Ceder</b><small>Se va a jugar a otro club hasta final de temporada</small></button>
+              <button className="sec loanbtn" onClick={() => setOpen('release')}><b>Rescindir</b><small>Se va gratis y le pagas {money(p.releaseCost)}</small></button>
+            </div>
+            <button className="sec" onClick={close}>Cancelar</button>
+          </Modal>
+        )}
         {open === 'renew' && (
           <Modal title={`Renovar a ${p.short}`} onClose={close}>
             <p className="small muted">Cobra {money(p.wage)} al año hasta {p.contract + 1}. Pide {money(p.renewDemand)}.</p>
@@ -1004,21 +1034,28 @@ export function MarketScreen({ nav }: { nav: Nav }) {
   );
 }
 
+const SEARCH_POS: Pos[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
 type Rec = ReturnType<typeof import('../core/queries').recommended>;
 function Recommended({ nav }: { nav: Nav }) {
-  const { data, error } = useData<Rec>('recommended', {}, []);
-  if (!data) return <Loading error={error} />;
+  const [at, setAt] = useSticky<Pos | ''>('mkRec', '');
+  const { data, error } = useData<Rec>('recommended', { at: at || undefined }, [at]);
+  const ready = data && (data.at ?? '') === at;
   return (
     <>
-      <p className="small muted">Lo que más falta te hace, con gente que puedes pagar y que querría venir.</p>
-      {data.groups.map((g) => (
-        <section key={g.pos} className="recg">
-          <h3>{POS_NAME[g.pos]} <span className="chip mini">{g.starter ? 'Titular' : 'Recambio'}</span></h3>
+      <div className="chips wrap">
+        <button className={`chip ${at ? '' : 'on'}`} onClick={() => setAt('')}>Lo que falta</button>
+        {SEARCH_POS.map((p) => <button key={p} className={`chip ${at === p ? 'on' : ''}`} aria-label={POS_NAME[p]} onClick={() => setAt(at === p ? '' : p)}>{posEs(p)}</button>)}
+      </div>
+      <p className="small muted">{at ? `${POS_NAME[at]}: gente que puedes pagar y que querría venir.` : 'Lo que más falta te hace, con gente que puedes pagar y que querría venir. Toca un puesto para buscar solo ahí.'}</p>
+      {!ready ? <Loading error={error} /> : data.groups.map((g) => (
+        <section key={g.title ?? g.pos} className="recg">
+          <h3>{g.title ?? <>{POS_NAME[g.pos]} <span className="chip mini">{g.starter ? 'Titular' : 'Recambio'}</span></>}</h3>
           <p className="small muted">{g.why}</p>
-          {g.list.length === 0 && <p className="small">Nadie que lo mejore entra ahora en tu presupuesto.</p>}
+          {g.list.length === 0 && <p className="small">{g.title && g.title !== 'Para jugar ya' ? 'Ahora mismo no hay nadie así a tu alcance.' : 'Nadie que lo mejore entra ahora en tu presupuesto.'}</p>}
           {g.list.map((x) => (
             <button key={x.id} className="recp" onClick={() => nav.player(x.id)}>
               <Ovr v={x.v} />
+              {x.made !== null && <Face seed={x.made} nat={x.nat} age={x.age} size={32} />}
               <span className="ri"><b>{x.short}</b><small>{x.club} · {x.age} años{x.pot > x.ovr + 1 ? ` · pot. ${x.pot}` : ''}{x.cupo === 'EXT' ? ' · EXT' : ''}</small></span>
               <span className="rm"><b>{x.fee ? money(x.fee) : 'Libre'}</b><small>{money(x.wage)}/año</small></span>
             </button>
@@ -1034,12 +1071,11 @@ function Search({ nav }: { nav: Nav }) {
   const world = useWorld();
   const args = useMemo(() => ({ text: q.text || undefined, pos: q.pos, minOvr: q.minOvr || undefined, maxAge: q.maxAge || undefined, maxValue: q.maxValue || undefined, where: q.where }), [q]);
   const { data, error } = useData<SP[]>('search', args, [JSON.stringify(args)]);
-  const POS: Pos[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
   return (
     <section>
       <input type="text" placeholder="Nombre…" value={q.text} onChange={(e) => setQ({ ...q, text: e.target.value })} />
       <div className="chips wrap">
-        {POS.map((p) => <button key={p} className={`chip ${q.pos.includes(p) ? 'on' : ''}`} onClick={() => setQ({ ...q, pos: q.pos.includes(p) ? q.pos.filter((x) => x !== p) : [...q.pos, p] })}>{posEs(p)}</button>)}
+        {SEARCH_POS.map((p) => <button key={p} className={`chip ${q.pos.includes(p) ? 'on' : ''}`} onClick={() => setQ({ ...q, pos: q.pos.includes(p) ? q.pos.filter((x) => x !== p) : [...q.pos, p] })}>{posEs(p)}</button>)}
       </div>
       <div className="filters">
         <select value={q.where} onChange={(e) => setQ({ ...q, where: e.target.value as typeof q.where })}>
@@ -1057,7 +1093,7 @@ function Search({ nav }: { nav: Nav }) {
       </div>
       {!data ? <Loading error={error} /> : (
         <Table id="search" rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} page={60} cols={[
-          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span>{r.short}{r.listed ? ' 💲' : ''}{r.next ? ' 👋' : ''}</span> },
+          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname">{r.made !== null && <Face seed={r.made} nat={r.nat} age={r.age} size={20} />}{r.short}{r.listed ? ' 💲' : ''}{r.next ? ' 👋' : ''}</span> },
           { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} /> },
           { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
           { key: 'pot', label: 'Pot', value: (r) => r.pot },

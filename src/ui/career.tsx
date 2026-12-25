@@ -4,6 +4,7 @@ import { call } from '../db/client';
 import { FACILITY, FOCUS, type FocusKey, TRAIN } from '../core/career';
 import type { Kit, Pattern } from '../core/clubs';
 import { type NewClub, SQUADS, checkClub } from '../core/myclub';
+import { Face } from './face';
 import { FORMATION_NAMES, styleText } from '../core/tactics';
 import { Bar, Loading, Modal, Ovr, PosTag, Rating, Shirt, Tabs, Toast, f0, f2, money, notifyChange, posEs, seasonLabel, useData, useSticky, type Nav } from './kit';
 
@@ -44,8 +45,9 @@ export function AcademyScreen({ nav }: { nav: Nav }) {
       <div className="lineup">
         {data.list.map((p) => (
           <button key={p.id} className="prow" onClick={() => setSel(p)}>
+            <Face seed={p.face} nat={p.nat} age={p.age} kit={data.kit} size={38} />
             <PosTag p={p.pos} />
-            <span className="ri"><b>{p.name}</b><small>{p.age} años{p.last ? ' · último año' : ''}{p.positions.length > 1 ? ` · ${p.positions.slice(1).map(posEs).join(', ')}` : ''}</small></span>
+            <span className="ri"><b>{p.name}</b><small>{p.age} años · {p.height} cm{p.last ? ' · último año' : ''}{p.positions.length > 1 ? ` · ${p.positions.slice(1).map(posEs).join(', ')}` : ''}</small></span>
             <span className="potr"><small>Potencial</small><b>{p.lo}–{p.hi}</b></span>
             <Ovr v={p.ovr} />
           </button>
@@ -53,7 +55,7 @@ export function AcademyScreen({ nav }: { nav: Nav }) {
       </div>
       {sel && (
         <Modal title={sel.name} onClose={() => setSel(null)}>
-          <p className="small muted">{posEs(sel.pos)} · {sel.age} años · media {sel.ovr} · puede llegar a {sel.lo}–{sel.hi}</p>
+          <p className="small muted">{posEs(sel.pos)} · {sel.age} años · {sel.height} cm · media {sel.ovr} · puede llegar a {sel.lo}–{sel.hi}</p>
           <p className="small">En el primer equipo crecerá mucho más rápido si juega (o si lo cedes a un club donde tenga minutos).</p>
           <button onClick={async () => {
             const r = await call<Res & { pid?: number }>('promote', { id: sel.id }).catch((e: Error) => ({ ok: false, msg: e.message, pid: undefined }));
@@ -222,6 +224,7 @@ export function WatchView({ nav }: { nav: Nav }) {
       {data.map((p) => (
         <div key={p.id} className="prow">
           <button className="prin" onClick={() => nav.player(p.id)}>
+            {p.made !== null && <Face seed={p.made} nat={p.nat} age={p.age} size={32} />}
             <PosTag p={p.pos} />
             <span className="ri"><b>{p.short}</b><small>{p.club} · {p.age} años · pot. {p.pot}{p.tag ? <em className="tagw"> {p.tag}</em> : null}</small></span>
             <span className="rm"><b>{p.ask ? money(p.ask) : 'Libre'}</b><small>{p.ok ? `${money(p.wage)}/año` : 'no quiere venir'}</small></span>

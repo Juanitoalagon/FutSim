@@ -133,10 +133,23 @@ async function init(): Promise<Status> {
     starting ??= start().finally(() => { starting = null; });
     await starting;
     await upgrade2();
+    fix201();
     void navigator.storage?.persist?.().catch(() => {});
   }
   return status();
 }
+/** Arreglos de la 2.0.1 en partidas ya empezadas (se pueden repetir sin que pase nada): nombres con un número detrás y porteros inventados demasiado bajos. */
+function fix201() {
+  try {
+    if (!getUniverse(db)) return;
+    transaction(db, () => {
+      for (const t of ['player', 'prospect']) db.exec(`UPDATE ${t} SET name = rtrim(name, '0123456789 '), short = rtrim(short, '0123456789 ') WHERE name GLOB '* [0-9]*' ${t === 'player' ? "AND origin != 'real'" : ''}`);
+      db.exec("UPDATE player SET height = height + 5 WHERE positions LIKE 'GK%' AND height < 182 AND origin != 'real'");
+      db.exec("UPDATE prospect SET data = json_set(data, '$.height', json_extract(data, '$.height') + 5) WHERE positions LIKE 'GK%' AND json_extract(data, '$.height') < 182");
+    });
+  } catch (e) { console.warn('arreglos 2.0.1', e); }
+}
+
 /** Partidas de antes de la 2.0: once real de cada club (si el archivo de plantillas sigue en el móvil), cantera y descartes. */
 async function upgrade2() {
   const u = getUniverse(db);
@@ -321,7 +334,7 @@ const ops: Record<string, (a: any) => unknown> = {
   createClub: (a: NewClub) => createClub(db, a),
   news: () => Q.news(db),
   search: (a: Parameters<typeof Q.searchPlayers>[1]) => Q.searchPlayers(db, a),
-  recommended: () => Q.recommended(db),
+  recommended: (a: { at?: Parameters<typeof Q.recommended>[1] }) => Q.recommended(db, a?.at ?? null),
   money: () => Q.moneyOf(db),
   offers: () => Q.offers(db),
   transfers: () => Q.transfers(db),
@@ -343,6 +356,9 @@ const ops: Record<string, (a: any) => unknown> = {
     if (!s) throw new Error('Esa copia ya no está.');
     const { dbBytes } = await readSave(s.bytes);
     await replaceMain(dbBytes);
+    // una copia puede venir de una versión anterior
+    await upgrade2();
+    fix201();
     return status();
   },
   deleteSlot: async (a: { id: string }) => {
@@ -391,6 +407,9 @@ const ops: Record<string, (a: any) => unknown> = {
   importSave: async (a: { bytes: Uint8Array }) => {
     const { dbBytes } = await readSave(a.bytes);
     await replaceMain(dbBytes);
+    // una copia puede venir de una versión anterior
+    await upgrade2();
+    fix201();
     return status();
   },
   wipe: () => {

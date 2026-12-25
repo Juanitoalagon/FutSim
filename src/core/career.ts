@@ -252,6 +252,8 @@ export function promote(db: Db, id: number): { ok: boolean; msg: string; pid?: n
   const g = JSON.parse(p.data) as GenPlayer;
   const d = Math.round(p.ovr) - g.ovr;
   for (const k of ATTR_KEYS) if (!k.startsWith('gk_') || posOf(p) === 'GK') g.attrs[k] = clamp(g.attrs[k] + d, 10, 95);
+  g.name = p.name;
+  (g as { short?: string }).short = p.short;
   g.ovr = Math.round(p.ovr);
   g.pot = p.pot;
   g.birth_year = p.birth_year;

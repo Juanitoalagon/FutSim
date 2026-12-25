@@ -96,8 +96,10 @@ export function genPlayer(rng: Rng, pos: Pos, target: number, age: number, seaso
   }
   const ovr = Math.round(ratingAt(a, pos));
   const potExtra = age <= 18 ? 8 + rng.next() * 16 : age <= 21 ? 4 + rng.next() * 12 : age <= 24 ? rng.next() * 7 : age <= 27 ? rng.next() * 2 : 0;
-  const tall = pos === 'GK' || pos === 'CB' ? 8 : pos === 'ST' ? 4 : pos === 'LW' || pos === 'RW' || pos === 'CAM' ? -4 : 0;
-  const height = clamp(181 + tall + (rng.next() - 0.5) * 14 + (a.heading - 60) * 0.08, 163, 201);
+  const tall = pos === 'CB' ? 8 : pos === 'ST' ? 4 : pos === 'LW' || pos === 'RW' || pos === 'CAM' ? -4 : 0;
+  // los porteros van aparte: su cabeceo es bajísimo y no dice nada de lo altos que son (de media, 190 cm)
+  const h0 = rng.next() - 0.5;
+  const height = pos === 'GK' ? 190 + h0 * 16 : clamp(181 + tall + h0 * 14 + (a.heading - 60) * 0.08, 163, 201);
   const left = pos === 'LB' || pos === 'LWB' || pos === 'LM' ? 0.65 : pos === 'RW' ? 0.45 : 0.2;
   return {
     name: makeName(rng, nationality, used),

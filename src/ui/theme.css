@@ -367,3 +367,16 @@ nav.bottom .ic { position: relative; }
 .rchamps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; } .rchamps > span { display: flex; align-items: center; gap: 8px; min-width: 0; background: var(--card2); border-radius: 12px; padding: 7px 9px; } .rchamps small, .raw small { display: block; color: var(--muted); font-size: 0.76rem; line-height: 1.2; } .rchamps b { font-size: 0.9rem; line-height: 1.15; }
 .rchamps > span.me, .raw.me { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .raw { display: flex; align-items: center; gap: 10px; width: 100%; background: none; color: var(--ink); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 7px 4px; text-align: left; font-weight: 400; } .raw.me { border-radius: 10px; border-bottom: 0; } .raw > span:nth-last-child(2) { flex: 1; min-width: 0; } .raw em { font-style: normal; font-weight: 400; color: var(--muted); font-size: 0.84rem; } .raw i { font-style: normal; font-size: 0.86rem; white-space: nowrap; }
+
+/* ficha del jugador */
+.pfacts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 12px 0 4px; } .pfacts > div { text-align: center; padding: 2px; min-width: 0; } .pfacts > div + div { border-left: 1px solid var(--line); } .pfacts .kv { font-size: 1.08rem; white-space: nowrap; }
+.pstate { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; text-align: center; } .pstate small, .pyear small, .pbest small { display: block; color: var(--muted); font-size: 0.78rem; }
+.pyear { display: grid; grid-template-columns: repeat(4, 1fr); text-align: center; } .pyear b { font-size: 1.5rem; font-family: var(--disp); line-height: 1.15; } .pprog { margin: 10px 0 0; }
+.pbest { display: flex; gap: 18px; margin: 4px 0 12px; text-align: center; }
+.agrid { columns: 2; column-gap: 20px; } .agrid > div { break-inside: avoid; padding-bottom: 14px; } .agrid h4 { margin: 0 0 4px; }
+.an { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 32px; font-size: 0.88rem; line-height: 1.15; } .an b { min-width: 34px; text-align: center; border-radius: 7px; padding: 3px 0; color: #111; }
+.an b.a4 { background: #46c777; } .an b.a3 { background: #a3dd6c; } .an b.a2 { background: #f0d768; } .an b.a1 { background: #f3a765; } .an b.a0 { background: #e58f83; }
+.pbody { font-size: 0.92rem; margin: 2px 0; } .pstate + .styles, .cardstats + .styles { margin-top: 12px; }
+.rolerow { padding: 7px 0; border-bottom: 1px solid var(--line); } .rolerow small { display: block; font-size: 0.8rem; margin-top: 2px; }
+.face { display: inline-block; flex: none; vertical-align: middle; } .face svg { display: block; } .pname .face { margin: -3px 5px -3px 0; }
+.pcard.withface { padding: 6px; display: grid; justify-items: center; gap: 4px; }

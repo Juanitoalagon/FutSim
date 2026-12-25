@@ -1456,7 +1456,9 @@ export class Match {
         : (volley ? (p.c.volleys * p.mt) * 0.5 + (p.c.finishing * p.mt) * 0.5 : (p.c.finishing * p.mt) * 0.75 + (p.c.composure * p.mt) * 0.25) + p.sb.shot;
     this.lastDuelMargin = 0;
     const gk = this.gk((1 - team) as 0 | 1);
-    const gkq = gk ? (gk.a.gk_diving + gk.a.gk_reflexes + gk.a.gk_positioning + gk.a.gk_handling) / 4 : 30;
+    // la talla del portero: llega a más balones de lejos y de cabeza; de cerca casi no cuenta (190 cm = lo normal)
+    const tall = gk ? clamp(gk.info.height - 190, -14, 14) * (header || dGoal > 16 ? 0.6 : 0.15) : 0;
+    const gkq = gk ? (gk.a.gk_diving + gk.a.gk_reflexes + gk.a.gk_positioning + gk.a.gk_handling) / 4 + tall : 30;
     const foot = p.info.weak_foot < 3 && this.rng.chance(0.25) ? 0.88 : 1;
     const mult = clamp(1 + (skill - 72) / 100 * 0.75 - (gkq - 72) / 100 * 0.7, 0.55, 1.45) * foot;
     const pGoal = clamp(xg * mult, 0.004, 0.92);
@@ -1715,7 +1717,7 @@ export class Match {
       const pDuel = def && dv < 7.5 ? this.duel(att, def, kind === 'corner' ? 0.35 : 0.05) : clamp(this.duel(att, def ?? att, 0) + 0.15, 0.45, 0.8);
       this.lastDuelMargin = def ? this.reach(att) - this.reach(def) : 15;
       const pWin = clamp((pDuel * (0.5 + cq * 0.35) + (cq - 0.7) * 0.1) * (0.4 + 0.6 * pDuel), 0.04, 0.82);
-      const gkClaim = gk && tax > PITCH_L - 7 ? clamp(0.2 + (gk.a.gk_handling - 70) / 200, 0.05, 0.4) : 0.03;
+      const gkClaim = gk && tax > PITCH_L - 7 ? clamp(0.2 + (gk.a.gk_handling - 70) / 200 + (gk.info.height - 190) * 0.011 + (gk.c.jumping - 65) * 0.001 + gk.sb.claim * 0.007, 0.05, 0.5) : 0.03;
       if (gk && this.rng.chance(gkClaim)) {
         outcome = 'claim';
         to = gk.i;

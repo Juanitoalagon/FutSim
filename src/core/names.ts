@@ -89,7 +89,9 @@ export function makeName(rng: Rng, nat: string, used: Set<string>): string {
       return n;
     }
   }
-  const n = `${rng.pick(pool[0])} ${rng.pick(pool[1])} ${used.size}`;
+  // ya están todos cogidos: con dos apellidos no se repite
+  let n = '';
+  for (let i = 0; i < 200 && (!n || used.has(n)); i++) n = `${rng.pick(pool[0])} ${rng.pick(pool[1])} ${rng.pick(pool[1])}`;
   used.add(n);
   return n;
 }
