@@ -21,6 +21,8 @@ export type Pick = { slot: number } | { pid: number };
 
 const last = (s: string) => s.replace(/^(\p{L}\.\s*)+/u, '');
 const rc = (v: number) => (v >= 85 ? 'o4' : v >= 78 ? 'o3' : v >= 70 ? 'o2' : v >= 62 ? 'o1' : 'o0');
+/** Color de la nota: de rojo a verde. */
+const nc = (v: number) => (v >= 7.5 ? 'n3' : v >= 6.7 ? 'n2' : v >= 6 ? 'n1' : 'n0');
 const cell = (row: number, col: number): CSSProperties => ({ left: `${10.6 + col * 19.7}%`, top: `${91 - row * 16.4}%` });
 
 /** Roles posibles en su puesto, con lo que rinde en cada uno. */
@@ -219,7 +221,7 @@ export function LineupBoard({ slots, players, bench, rest, kit, gkKit, busy, onM
         <span className={`bv ${rc(v)}`}>{Math.round(v)}</span>
         <span className="bi">
           <b>{last(p.short)}</b>
-          <small>{posEs(target ? slotPos(target) : p.positions[0]!)}{!target && p.positions[1] ? ` ${posEs(p.positions[1])}` : ''}{p.tag ? ` ${p.tag}` : ''}{m === 'out' ? ' ↓' : ''}</small>
+          <small>{posEs(target ? slotPos(target) : p.positions[0]!)}{!target && p.positions[1] ? ` ${posEs(p.positions[1])}` : ''}{p.tag ? ` ${p.tag}` : ''}{p.note !== undefined ? ` · nota ${p.note.toFixed(1).replace('.', ',')}` : ''}{m === 'out' ? ' ↓' : ''}</small>
           <i className="cond"><i style={{ width: `${p.condition}%` }} className={p.condition < 60 ? 'low' : p.condition < 80 ? 'mid' : ''} /></i>
         </span>
       </div>
@@ -257,6 +259,7 @@ export function LineupBoard({ slots, players, bench, rest, kit, gkKit, busy, onM
           return (
             <div key={i} style={cell(s.row, s.col)} className={`lchip ${on ? 'on' : ''} ${target === `s${i}` ? 'over' : ''} ${drag && 'slot' in drag.pick && drag.pick.slot === i ? 'ghosted' : ''} ${m ?? ''}`} onPointerDown={down({ slot: i })} onContextMenu={(e) => e.preventDefault()}>
               <span className="cs"><Shirt kit={s.row === 0 ? gk : kit} size={42} num={p?.shirt ?? null} />{p && <em className={rc(v)}>{Math.round(v)}</em>}{z && <em className={`alt ${rc(z.best)}`}>{Math.round(z.best)}</em>}</span>
+              {p?.note !== undefined && <span className={`cnote ${nc(p.note)}`}>{p.note.toFixed(1).replace('.', ',')}</span>}
               {p?.tag && <span className="ctag">{p.tag}</span>}
               <b>{p ? last(p.short) : 'Vacío'}</b>
               <small>{ROLE[s.role]?.short}{m === 'in' ? ' · entra' : ''}</small>

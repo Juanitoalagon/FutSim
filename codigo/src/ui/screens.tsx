@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { call, setProgressListener } from '../db/client';
 import { ATTR_GROUPS, ATTR_LABEL, POS_NAME, type Pos, attrColor } from '../core/attributes';
-import { ROLE } from '../core/tactics';
+import { ROLE, rolesFor } from '../core/tactics';
+import { styleEs } from '../core/styles';
 import type { AdvanceResult } from '../core/game';
 import { clearLive, savedLive } from './livegame';
 import type { FixtureView } from '../core/queries';
@@ -11,6 +12,8 @@ import {
 } from './kit';
 import type { Kit } from '../core/clubs';
 import { zonePos } from '../core/attributes';
+import { Face } from './face';
+import { CoachPlan, LoadTag, LoansView, PlayerTraining, Recap, WatchView } from './career';
 
 /* ================= Inicio ================= */
 type HomeData = NonNullable<Awaited<ReturnType<typeof import('../core/queries').home>>> & { club: { id: number; name: string; short: string; comp: number; budget: number; wageBudget: number; wages: number; kit: Kit; stadium: string; level: number } };
@@ -19,7 +22,8 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   const { data, error, reload } = useData<HomeData>('home', {}, []);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [season, setSeason] = useState<string[] | null>(null);
+  const [season, setSeason] = useState(false);
+  const [plan, setPlan] = useState(false);
   if (!data) return <Loading error={error} />;
   const today = data.next && data.next.day === data.universe.day && !data.next.played;
   const advance = async (mode: 'match' | 'day' | 'week') => {
@@ -29,6 +33,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
       const r = await call<AdvanceResult>('advance', { mode });
       notifyChange();
       if (r.stop === 'season') setMsg('Temporada terminada: revisa el resumen y empieza la siguiente.');
+      if (r.stop === 'market') setMsg('Hoy es el último día de mercado. Si no quieres hacer nada, pulsa otra vez «Continuar».');
       reload();
     } catch (e) {
       setMsg((e as Error).message);
@@ -53,9 +58,9 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   const newSeason = async () => {
     setBusy('Preparando la nueva temporada…');
     try {
-      const notes = await call<string[]>('nextSeason', {});
-      setSeason(notes);
+      await call<string[]>('nextSeason', {});
       notifyChange();
+      setSeason(true);
     } catch (e) {
       setMsg((e as Error).message);
     }
@@ -108,6 +113,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
               <button onClick={() => playLive(data.next!.id)} disabled={!!busy}>{savedLive()?.fixture === data.next.id ? 'Retomar el partido' : 'Jugar en directo'}</button>
               <button className="sec" onClick={simulate} disabled={!!busy}>Simular</button>
               <button className="sec" onClick={() => nav.tab('tactica')}>Táctica</button>
+              <button className="planbtn" onClick={() => setPlan(true)} disabled={!!busy}>Plan del entrenador<small>Prepara el partido contra este rival</small></button>
             </div>
           ) : (
             <div className="row">
@@ -123,17 +129,27 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
         </section>
       )}
       {busy && <p className="muted busyline">{busy}</p>}
-      {season && (
-        <Modal title="Resumen de la temporada" onClose={() => setSeason(null)}>
-          <ul className="plain seasonnotes">{season.map((n, i) => <li key={i}>{n}</li>)}</ul>
-          <button onClick={() => setSeason(null)}>A por la {seasonLabel(data.universe.season)}</button>
-        </Modal>
+      {plan && <CoachPlan onClose={() => setPlan(false)} onApply={(t) => { void call('saveTactic', { tactic: t }).then(() => { notifyChange(); setMsg('Plan aplicado. Puedes retocarlo en Táctica.'); }); }} />}
+      {data.closes !== null && data.closes <= 7 && !data.seasonEnded && (
+        <section className="closing tap" onClick={() => nav.tab('mercado')}>
+          <b>{data.closes === 0 ? 'Hoy cierra el mercado' : data.closes === 1 ? 'El mercado cierra mañana' : `El mercado cierra en ${data.closes} días`}</b>
+          <span className="small">Si te falta alguien, es ahora. Toca para ir al Mercado.</span>
+        </section>
       )}
+      {data.talks.map((t) => <Talk key={t.id} t={t} nav={nav} onSay={(m) => { setMsg(m); reload(); }} />)}
+      {season && <Recap onClose={() => setSeason(false)} nav={nav} />}
+      {!season && !data.seasonEnded && data.universe.day < 30 && data.last.length === 0 && data.hasRecap && <button className="sec" onClick={() => setSeason(true)}>Ver el resumen de la temporada pasada</button>}
 
       {(data.injured.length > 0 || data.banned.length > 0) && (
         <section className="alerts small">
           {data.injured.map((p) => <div key={p.short}>🚑 {p.short}: {p.injury_days} días</div>)}
           {data.banned.map((p) => <div key={p.short}>⛔ {p.short}: sancionado ({p.ban})</div>)}
+        </section>
+      )}
+      {data.tired.length > 0 && !data.seasonEnded && (
+        <section className="tiredbox small">
+          <b>Les vendría bien descansar</b>
+          <div className="chips wrap">{data.tired.slice(0, 8).map((p) => <button key={p.id} className="chip" onClick={() => nav.player(p.id)}>{p.short} <LoadTag v={p.load} /></button>)}</div>
         </section>
       )}
       {!data.seasonEnded && data.expiring.length > 0 && <section><Expiring list={data.expiring} nav={nav} /></section>}
@@ -184,11 +200,21 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   );
 }
 
+function Talk({ t, nav, onSay }: { t: HomeData['talks'][number]; nav: Nav; onSay: (m: string) => void }) {
+  return (
+    <section className="talk">
+      <b className={t.pid ? 'tap' : ''} onClick={() => t.pid && nav.player(t.pid)}>{t.title}</b>
+      <p className="small">{t.text}</p>
+      {t.choices.map((c) => <button key={c.k} className="sec" onClick={async () => { const m = await call<string>('decide', { id: t.id, k: c.k }).catch((e: Error) => e.message); notifyChange(); onSay(m); }}>{c.label}<small>{c.hint}</small></button>)}
+    </section>
+  );
+}
+
 function Expiring({ list, nav, last }: { list: HomeData['expiring']; nav: Nav; last?: boolean }) {
   return (
     <div className="expiring small">
       <b>📄 {list.length === 1 ? 'Un contrato acaba' : `${list.length} contratos acaban`} en junio</b>
-      <p className="muted">{last ? 'Última oportunidad: si no renuevan antes de empezar la nueva temporada, se van gratis.' : 'Si no renuevan, se irán gratis al terminar la temporada.'} Toca para renovar.</p>
+      <p className="muted">{last ? 'Última oportunidad: si no renuevan antes de empezar la nueva temporada, se van gratis.' : 'Si no renuevan, se irán gratis; desde enero ya pueden firmar con otro club.'} Toca para renovar.</p>
       <div className="chips wrap">{list.map((p) => <button key={p.id} className="chip" onClick={() => nav.player(p.id)}>{p.short} <b>{p.ovr}</b> <small className="muted">{p.age}</small></button>)}</div>
     </div>
   );
@@ -220,7 +246,7 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
   const w = useWorld();
   if (!data) return <Loading error={error} />;
   const base: Col<SquadRow>[] = [
-    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}{r.loanFrom ? ' 🔁' : ''}</span> },
+    { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.made !== null && <Face seed={r.made} nat={r.nat} age={r.age} size={20} />}{r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}{r.loanFrom ? ' 🔁' : ''}{r.next ? ' 👋' : ''}{r.sdev ? <em className={`sdev ${r.sdev > 0 ? 'good' : 'bad'}`}>{r.sdev > 0 ? `▲${r.sdev}` : `▼${-r.sdev}`}</em> : null}</span> },
     { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} />, asc: true },
     { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
   ];
@@ -229,6 +255,7 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
       { key: 'pot', label: 'Pot', value: (r) => r.pot },
       { key: 'age', label: 'Edad', value: (r) => r.age },
       { key: 'cond', label: 'Físico', value: (r) => r.condition, render: (r) => <span style={{ display: 'inline-block', width: 44 }}><Bar v={r.condition} /></span> },
+      { key: 'load', label: 'Cansancio', value: (r) => r.load, render: (r) => <LoadTag v={r.load} /> },
       { key: 'mor', label: 'Moral', value: (r) => r.morale },
       { key: 'cupo', label: 'Cupo', value: (r) => r.cupo, render: (r) => <Cupo c={r.cupo} /> },
     ],
@@ -260,62 +287,60 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
 
 /* ================= Ficha de jugador ================= */
 type PD = NonNullable<ReturnType<typeof import('../core/queries').playerDetail>>;
-/** PlayStyles de EA en español (los que no están se dejan tal cual). */
-const STYLE_ES: Record<string, string> = {
-  'Aerial Fortress': 'Dominio aéreo', 'Power Header': 'Cabezazo potente', 'Precision Header': 'Cabezazo preciso', 'Whipped Pass': 'Centro tenso', 'Dead Ball': 'Balón parado',
-  'Long Ball Pass': 'Pase largo', 'Incisive Pass': 'Pase incisivo', 'Pinged Pass': 'Pase tenso', 'Tiki Taka': 'Tiki-taka', 'Finesse Shot': 'Tiro colocado', 'Power Shot': 'Tiro potente',
-  'Chip Shot': 'Vaselina', 'Low Driven Shot': 'Tiro raso', 'Acrobatic': 'Acrobático', 'Technical': 'Técnico', 'Rapid': 'Rápido', 'Flair': 'Fantasía', 'Trickster': 'Filigranas',
-  'Press Proven': 'Resiste la presión', 'First Touch': 'Primer toque', 'Intercept': 'Intercepción', 'Block': 'Bloqueo', 'Jockey': 'Temporización', 'Slide Tackle': 'Entrada en plancha',
-  'Anticipate': 'Anticipación', 'Bruiser': 'Duro', 'Relentless': 'Incansable', 'Quick Step': 'Arrancada', 'Long Throw': 'Saque de banda largo', 'Gamechanger': 'Desequilibrante',
-  'Inventive': 'Creativo', 'Enforcer': 'Fuerte en el choque', 'Cross Claimer': 'Domina los centros', 'Far Reach': 'Gran envergadura', 'Rush Out': 'Sale bien', 'Footwork': 'Juego de pies',
-  'Far Throw': 'Saque largo', 'Deflector': 'Desvía', 'Quick Reflexes': 'Reflejos rápidos', 'Career Injury Prone': 'Propenso a lesiones', 'Injury Prone': 'Propenso a lesiones',
-};
-const styleEs = (st: string) => {
-  const plus = st.endsWith('+');
-  const b = st.replace(/\+$/, '');
-  return (STYLE_ES[b] ?? b) + (plus ? '+' : '');
-};
 
 export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
   const { data, error, reload } = useData<PD>('player', { id }, [id]);
-  const [tab, setTab] = useSticky<'attr' | 'pos' | 'stats' | 'games'>('ptab', 'attr');
+  const [tab0, setTab] = useSticky<'sum' | 'attr' | 'games' | 'train'>('ptab2', 'sum');
   const [msg, setMsg] = useState<{ t: string; ok: boolean } | null>(null);
   const [zone, setZone] = useState<string | null>(null);
+  const [field, setField] = useState(false);
+  const [allG, setAllG] = useState(false);
   if (!data) return <Loading error={error} />;
   const p = data;
   const isGk = p.positions[0] === 'GK';
   const seenPos = new Set<string>();
   const posBest = (isGk ? p.zones.filter((z) => z.pos === 'GK') : [...p.zones].filter((z) => z.pos !== 'GK').sort((a, b) => b.best - a.best)).filter((z) => !seenPos.has(z.pos) && seenPos.add(z.pos)).slice(0, 4);
+  const canTrain = p.mine && !p.loanFrom && !p.mineAway;
+  const tab = tab0 === 'train' && !canTrain ? 'sum' : tab0;
+  // lo que lleva este año, sumando todas las competiciones
+  const S = Math.max(0, ...p.seasons.map((r) => Number(r.season)));
+  const yr = p.seasons.filter((r) => Number(r.season) === S), tot = (k: string) => yr.reduce((t, r) => t + Number((r as Record<string, unknown>)[k] ?? 0), 0);
+  const gp = tot('gp'), note = gp ? yr.reduce((t, r) => t + Number(r.rating) * Number(r.gp), 0) / gp : 0;
+  const games = allG ? p.games : p.games.slice(0, 6);
   return (
     <div>
       <Back onBack={nav.back} />
       <div className="phead2">
-        <div className="pcard">
-          <Ovr v={p.ovr} big />
+        <div className={`pcard ${p.made !== null ? 'withface' : ''}`}>
+          {p.made !== null && <Face seed={p.made} nat={p.nat} age={p.age} kit={p.club?.kit} size={64} />}
+          <Ovr v={p.ovr} big={p.made === null} />
           <div className="small">{posEs(p.positions[0]!)}</div>
         </div>
         <div>
-          <h1>{p.name}</h1>
+          <h1>{p.name}{!p.mine && <button className={`star ${p.watched ? 'on' : ''}`} aria-label={p.watched ? 'Dejar de seguir' : 'Seguir a este jugador'} onClick={async () => { const on = await call<boolean>('toggleWatch', { pid: p.id }); setMsg({ t: on ? 'En seguimiento: te avisaremos de lo que le pase.' : 'Ya no lo sigues.', ok: true }); reload(); notifyChange(); }}>{p.watched ? '★' : '☆'}</button>}</h1>
           <div className="small muted">
             {p.positions.map((x) => posEs(x)).join(' / ')} · {p.age} años · {country(p.nat)} <Cupo c={p.cupo} />
           </div>
+          <div className="pbody"><b>{p.height} cm</b> · {p.foot === 'I' ? 'Zurdo' : 'Diestro'} · Pierna mala {p.weakFoot}/5</div>
           <div className="small muted">
-            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt ? ` · dorsal ${p.shirt}` : ''}
+            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt ? ` · dorsal ${p.shirt}` : ''}{p.made !== null ? ' · inventado' : ''}
           </div>
         </div>
       </div>
       {(p.injury > 0 || p.ban > 0) && <p className="warn small">{p.injury > 0 ? `${p.injuryName ?? 'Lesionado'}: ${p.injury} días de baja` : ''}{p.ban > 0 ? ` Sancionado ${p.ban} partido${p.ban > 1 ? 's' : ''}` : ''}</p>}
       {(p.loanFrom || p.loanExt) && <p className="small">{p.loanExt ? `Cedido al ${p.loanExt} (vuelve a final de temporada)` : `Cedido por el ${p.loanFrom!.name} hasta final de temporada`}</p>}
-      <div className="kpis four">
+      {(p.surplus || p.nextClub) && <p className="small tagline">{p.nextClub ? (p.nextMine ? 'Ha firmado contigo: llega en julio.' : `Ha firmado con el ${p.nextClub} para la próxima temporada.`) : 'Su club no cuenta con él: sale rebajado.'}</p>}
+      <div className="pfacts">
         <div><div className="kv">{money(p.value)}</div><div className="kk">Valor</div></div>
         <div><div className="kv">{money(p.wage)}</div><div className="kk">Sueldo/año</div></div>
-        <div><div className="kv">{p.contract + 1}</div><div className="kk">Contrato</div></div>
+        <div><div className="kv">{p.contract + 1}</div><div className="kk">Fin contrato</div></div>
         <div><div className="kv">{p.pot}</div><div className="kk">Potencial</div></div>
       </div>
       <PlayerActions p={p} onMsg={(t, ok) => { setMsg({ t, ok }); reload(); notifyChange(); }} />
-      <Tabs value={tab} onChange={setTab} small options={[['attr', 'Atributos'], ['pos', 'Posiciones'], ['stats', 'Estadísticas'], ['games', 'Partidos']]} />
-      {tab === 'attr' && (
-        <section className="attrs">
+      <Tabs value={tab} onChange={setTab} small options={[['sum', 'Resumen'], ['attr', 'Atributos'], ['games', 'Partidos'], ...(canTrain ? [['train', 'Entrenar'] as ['train', string]] : [])]} />
+      {tab === 'sum' && (
+        <>
+          <section>
           <div className="cardstats">
             {isGk
               ? ([['gk_diving', 'EST'], ['gk_handling', 'PAR'], ['gk_kicking', 'SAQ'], ['gk_reflexes', 'REF'], ['reactions', 'REA'], ['gk_positioning', 'COL']] as const).map(([k, l]) => <div key={k}><b>{p.attrs[k]}</b><small>{l}</small></div>)
@@ -323,28 +348,36 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
                 <div key={k}><b>{p.card[k]}</b><small>{{ pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k]}</small></div>
               ))}
           </div>
-          <p className="small muted">{p.height} cm · {p.foot === 'I' ? 'zurdo' : 'diestro'} · pierna mala {p.weakFoot} de 5</p>
-          {p.styles.length > 0 && <div className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}</div>}
-          {(isGk ? [...ATTR_GROUPS.filter(([g]) => g === 'gk'), ...ATTR_GROUPS.filter(([g]) => g !== 'gk')] : ATTR_GROUPS.filter(([g]) => g !== 'gk')).map(([g, label, keys]) => (
-            <div key={g} className="agroup">
-              <h4>{label}</h4>
-              {keys.map((k) => (
-                <div key={k} className="attr">
-                  <span>{ATTR_LABEL[k]}</span>
-                  <div className="ab"><span className={attrColor(p.attrs[k])} style={{ width: `${p.attrs[k]}%` }} /></div>
-                  <span className="av">{p.attrs[k]}</span>
-                </div>
-              ))}
-            </div>
-          ))}
-          {p.trend.length > 1 && <p className="small muted">Evolución de la media: {p.trend.map((t) => `${seasonLabel(t.season)} ${t.ovr}`).join(' → ')}</p>}
-        </section>
-      )}
-      {tab === 'pos' && (
-        <section>
-          <p className="small">Donde más rinde: {posBest.map((z) => `${posEs(z.pos)} ${Math.round(z.best)}`).join(' · ')}</p>
-          <p className="small muted">Media en cada zona con su mejor rol. Toca una zona para ver todos los roles.</p>
-          <svg viewBox="0 0 100 132" className="tpitch">
+            {p.yellows === 4 && p.mine && <p className="small warn">Apercibido: con otra amarilla en liga se pierde un partido.</p>}
+            {p.noSell && p.mine && <p className="small muted">Intransferible.</p>}
+            {p.styles.length > 0 && <div className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}</div>}
+            {p.learning.some((l) => l.p >= 0.05) && <div className="learn"><small className="muted">Está cogiendo</small>{p.learning.filter((l) => l.p >= 0.05).slice(0, 3).map((l) => <div key={l.k}><span>{styleEs(l.k)}{l.plus ? '+' : ''}</span><Bar v={Math.round(l.p * 100)} cls="" /><em>{Math.round(l.p * 100)} %</em></div>)}</div>}
+            {p.mine && (
+              <div className="pstate">
+                <div><small>Físico</small><b>{p.condition} %</b></div>
+                <div><small>Cansancio</small><LoadTag v={p.load} /></div>
+                <div><small>Moral</small><b>{p.morale >= 75 ? 'Alta' : p.morale >= 50 ? 'Normal' : 'Baja'}</b></div>
+              </div>
+            )}
+          </section>
+          {(p.mine || gp > 0 || p.progress.length > 0 || p.trend.length > 1) && <section>
+            <h3>{S ? seasonLabel(S) : 'Esta temporada'}</h3>
+            {!gp ? <p className="muted small">Aún no ha jugado.</p> : (
+              <div className="pyear">
+                <div><b>{gp}</b><small>partidos</small></div>
+                {isGk ? <><div><b>{tot('saves')}</b><small>paradas</small></div><div><b>{tot('conceded')}</b><small>encajados</small></div></> : <><div><b>{tot('goals')}</b><small>goles</small></div><div><b>{tot('assists')}</b><small>asistencias</small></div></>}
+                <div><b>{f1(note)}</b><small>nota</small></div>
+              </div>
+            )}
+            {p.progress.length > 0 && <p className="small pprog">{p.progress.map((d, i) => <span key={i} className={d.delta > 0 ? 'good' : 'bad'}>{i ? ' · ' : ''}{d.delta > 0 ? '▲' : '▼'} {d.ovr} <small className="muted">({d.date}, {d.why})</small></span>)}</p>}
+            {p.trend.length > 1 && <p className="small muted">Media: {p.trend.map((t) => `${seasonLabel(t.season)} ${t.ovr}`).join(' → ')}</p>}
+          </section>}
+          <section>
+            <h3>Dónde rinde</h3>
+            <div className="pbest">{posBest.map((z) => <span key={z.pos}><Ovr v={Math.round(z.best)} /><small>{posEs(z.pos)}</small></span>)}</div>
+            {!isGk && <button className="sec" aria-expanded={field} onClick={() => setField(!field)}>{field ? 'Ocultar el campo' : 'Ver todo el campo'}</button>}
+            {field && !isGk && <p className="small muted">Su media en cada zona con el mejor rol. Toca una para ver los demás.</p>}
+          {field && !isGk && <svg viewBox="0 0 100 132" className="tpitch">
             <rect x="0" y="0" width="100" height="132" fill="#2e7a36" rx="2" />
             <rect x="2" y="2" width="96" height="128" fill="none" stroke="#fff" strokeOpacity="0.5" strokeWidth="0.5" />
             <line x1="2" y1="66" x2="98" y2="66" stroke="#fff" strokeOpacity="0.5" strokeWidth="0.5" />
@@ -362,29 +395,49 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
                 </g>
               );
             })}
-          </svg>
-          {zone && (() => {
+          </svg>}
+          {field && zone && (() => {
             const z = p.zones.find((q) => `${q.row}-${q.col}` === zone)!;
             return (
               <div className="lineup">
                 <h4>{POS_NAME[z.pos]}</h4>
                 {z.roles.map((r) => (
-                  <div key={r.key} className="lrow"><span className="nm">{r.name}</span><span className="small muted">{ROLE[r.key]!.desc}</span><b>{Math.round(r.v)}</b></div>
+                  <div key={r.key} className="an rolerow"><span>{r.name}<small className="muted">{ROLE[r.key]!.desc}</small></span><b className={attrColor(Math.round(r.v))}>{Math.round(r.v)}</b></div>
                 ))}
               </div>
             );
           })()}
-          {p.heat.some((v) => v > 0) && (
-            <>
-              <h4>Mapa de calor de la temporada (ataca hacia la derecha)</h4>
-              <HeatMap heat={p.heat} />
-            </>
-          )}
+          </section>
+        </>
+      )}
+      {tab === 'attr' && (
+        <section className="agrid">
+          {(isGk ? [...ATTR_GROUPS.filter(([g]) => g === 'gk'), ...ATTR_GROUPS.filter(([g]) => g !== 'gk')] : ATTR_GROUPS.filter(([g]) => g !== 'gk')).map(([g, label, keys]) => (
+            <div key={g}>
+              <h4>{label}</h4>
+              {keys.map((k) => <div key={k} className="an"><span>{ATTR_LABEL[k]}</span><b className={attrColor(p.attrs[k])}>{p.attrs[k]}</b></div>)}
+            </div>
+          ))}
         </section>
       )}
-      {tab === 'stats' && (
-        <section>
-          {p.seasons.length === 0 ? <p className="muted">Aún no ha jugado.</p> : (
+      {tab === 'games' && (
+        <>
+          <section>
+            <h3>Últimos partidos</h3>
+            {p.games.length === 0 && <p className="muted small">Aún no ha jugado.</p>}
+            <div className="lineup">
+              {games.map((g) => (
+                <div key={String(g.fixture_id)} className="lrow tap" onClick={() => nav.match(Number(g.fixture_id))}>
+                  <span className="nm">{g.home ? 'vs' : '@'} {String(g.vs)} <small className="muted">{String(g.hg)}-{String(g.ag)} · {String(g.date).replace(/ \d{4}$/, '')}</small></span>
+                  <span className="small">{Number(g.goals) ? `⚽${g.goals} ` : ''}{Number(g.assists) ? `🅰${g.assists} ` : ''}{Number(g.minutes)}′</span>
+                  <Rating v={Number(g.rating)} />
+                </div>
+              ))}
+            </div>
+            {p.games.length > 6 && <button className="sec" onClick={() => setAllG(!allG)}>{allG ? 'Ver menos' : `Ver los ${p.games.length}`}</button>}
+          </section>
+          {p.seasons.length > 0 && <section>
+            <h3>Por competición</h3>
             <Table id="pseasons" rows={p.seasons} rowKey={(r) => `${r.season}-${r.comp_id}-${r.club}`} cols={[
               { key: 's', label: 'Temp.', left: true, value: (r) => Number(r.season), render: (r) => `${seasonLabel(Number(r.season))} ${r.comp} ${r.club}` },
               { key: 'gp', label: 'PJ', value: (r) => Number(r.gp) },
@@ -402,24 +455,11 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
               { key: 'yc', label: '🟨', value: (r) => Number(r.yc) },
               { key: 'r', label: 'Nota', value: (r) => Number(r.rating), render: (r) => <Rating v={Number(r.rating)} /> },
             ]} />
-          )}
-        </section>
+          </section>}
+          {p.heat.some((v) => v > 0) && <section><h3>Por dónde se mueve</h3><HeatMap heat={p.heat} /><p className="small muted">Ataca hacia la derecha.</p></section>}
+        </>
       )}
-      {tab === 'games' && (
-        <section>
-          <div className="lineup">
-            {p.games.map((g) => (
-              <div key={String(g.fixture_id)} className="lrow tap" onClick={() => nav.match(Number(g.fixture_id))}>
-                <span className="small muted">{String(g.date)}</span>
-                <span className="nm">{g.home ? 'vs' : '@'} {String(g.vs)}</span>
-                <span className="small">{String(g.hg)}-{String(g.ag)}</span>
-                <span className="small">{Number(g.minutes)}′ {Number(g.goals) ? `⚽${g.goals}` : ''}{Number(g.assists) ? ` 🅰${g.assists}` : ''}</span>
-                <Rating v={Number(g.rating)} />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      {tab === 'train' && <PlayerTraining id={p.id} gk={isGk} train={p.train} weeks={p.posWeeks} onDone={reload} />}
       <Toast text={msg?.t} ok={msg?.ok} />
     </div>
   );
@@ -445,46 +485,61 @@ export function HeatMap({ heat }: { heat: number[] }) {
 }
 
 function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) => void }) {
-  const [open, setOpen] = useState<null | 'renew' | 'sell' | 'loan' | 'release' | 'offer' | 'loanin'>(null);
-  const [fee, setFee] = useState(p.ask);
-  const [wage, setWage] = useState(p.mine ? p.renewDemand : p.demand);
+  const [open, setOpen] = useState<null | 'out' | 'renew' | 'sell' | 'loan' | 'release' | 'offer' | 'loanin' | 'pre'>(null);
+  const [opt, setOpt] = useState(true);
+  const [talk, setTalk] = useState({ fee: p.talk?.fee ?? p.ask, wage: p.talk?.wage ?? p.demand, patience: p.talk?.patience ?? 4 });
+  const [fee, setFee] = useState(p.talk?.fee ?? p.ask);
+  const [wage, setWage] = useState(p.talk?.wage ?? (p.mine ? p.renewDemand : p.demand));
   const [years, setYears] = useState(3);
   const [say, setSay] = useState<string | null>(null);
   useEffect(() => {
-    setFee(p.ask);
-    setWage(p.mine ? p.renewDemand : p.demand);
+    setFee(p.talk?.fee ?? p.ask);
+    setWage(p.talk?.wage ?? (p.mine ? p.renewDemand : p.demand));
+    setTalk({ fee: p.talk?.fee ?? p.ask, wage: p.talk?.wage ?? p.demand, patience: p.talk?.patience ?? 4 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.id, p.ask, p.demand, p.renewDemand, p.mine]);
   const close = () => { setOpen(null); setSay(null); };
   /** Si sale bien se cierra; si contraofertan, se queda abierto con lo que piden. */
   const run = async (op: string, args: unknown) => {
     try {
-      const r = await call<{ ok: boolean; msg: string; counterFee?: number; counterWage?: number } | string>(op, args);
+      const r = await call<{ ok: boolean; msg: string; counterFee?: number; counterWage?: number; patience?: number } | string>(op, args);
       if (typeof r === 'string') { close(); return onMsg(r, true); }
-      if (r.counterFee) setFee(r.counterFee);
-      if (r.counterWage) setWage(r.counterWage);
+      // lo que piden cambia; lo que tú ofreces se queda como lo dejaste
+      setTalk((t) => ({ fee: r.counterFee ?? t.fee, wage: r.counterWage ?? t.wage, patience: r.patience ?? t.patience }));
       if (r.ok) { close(); onMsg(r.msg, true); } else setSay(r.msg);
     } catch (e) { setSay((e as Error).message); }
   };
   const yearsSel = <Tabs value={String(years)} small onChange={(v) => setYears(Number(v))} options={['1', '2', '3', '4', '5'].map((y) => [y, `${y} año${y === '1' ? '' : 's'}`] as [string, string])} />;
   const cash = p.money;
+  if (p.mineAway) return p.window ? <div className="pacts"><button className="sec" onClick={() => run('recallLoan', { pid: p.id })}>Traer de vuelta</button></div> : <p className="small muted">Está cedido. Puedes traerlo de vuelta en enero o esperar a final de temporada.</p>;
   if (p.loanExt || (p.loanFrom && !p.mine)) return null;
-  if (p.mine && p.loanFrom) return <p className="small muted">Es del {p.loanFrom.name}: ni venta ni renovación. En verano podrás intentar ficharlo.</p>;
+  if (p.mine && p.loanFrom) return p.option ? <div className="pacts"><button onClick={() => run('useOption', { pid: p.id })}>Comprar por {money(p.option)}</button></div> : <p className="small muted">Es del {p.loanFrom.name}: ni venta ni renovación. En verano podrás intentar ficharlo.</p>;
   if (p.mine) {
     return (
       <>
         <div className="pacts">
-          <button className="sec" onClick={() => setOpen('renew')}>Renovar</button>
-          <button className="sec" onClick={() => setOpen('sell')}>{p.listed ? 'En venta' : 'Vender'}</button>
-          {p.window && <button className="sec" onClick={() => setOpen('loan')}>Ceder</button>}
-          <button className="sec" onClick={() => setOpen('release')}>Rescindir</button>
+          <button onClick={() => setOpen('renew')}>Renovar</button>
+          <button className="sec" onClick={() => setOpen('out')}>{p.listed ? 'En venta · cambiar' : 'Vender o ceder'}</button>
         </div>
+        {open === 'out' && (
+          <Modal title={`¿Qué hacemos con ${p.short}?`} onClose={close}>
+            <div className="stackb">
+              <button className="sec loanbtn" onClick={() => setOpen('sell')}><b>{p.listed ? 'Está en venta' : 'Vender'}</b><small>{p.listed ? 'Ver o quitarlo de la venta' : `Vale ${money(p.value)}. Llegan ofertas y tú decides`}</small></button>
+              <button className="sec loanbtn" onClick={() => setOpen('loan')}><b>Ceder</b><small>Se va a jugar a otro club hasta final de temporada</small></button>
+              <button className="sec loanbtn" onClick={() => setOpen('release')}><b>Rescindir</b><small>Se va gratis y le pagas {money(p.releaseCost)}</small></button>
+            </div>
+            <button className="sec" onClick={close}>Cancelar</button>
+          </Modal>
+        )}
         {open === 'renew' && (
           <Modal title={`Renovar a ${p.short}`} onClose={close}>
-            <p className="small muted">Cobra {money(p.wage)} al año hasta {p.contract + 1}. Pide {money(p.renewDemand)}.</p>
-            <div className="offrow"><span>Sueldo al año</span><MoneyInput v={wage} onChange={setWage} step={wage >= 5e6 ? 250000 : 50000} /></div>
+            <p className="small muted">Cobra {money(p.wage)} al año hasta {p.contract + 1}. Pide <b>{money2(talk.wage)}</b>. Ofrece menos y regatea: si te pasas, se cansará.</p>
+            <Patience n={talk.patience} />
+            <div className="offrow"><span>Sueldo al año</span><MoneyInput v={wage} onChange={setWage} label="Sueldo" /></div>
+            <Share ask={talk.wage} v={wage} onChange={setWage} />
             {yearsSel}
             {say && <p className="small warn">{say}</p>}
-            <button onClick={() => run('renew', { pid: p.id, wage, years })}>Ofrecer {money(wage)} · {years} año{years > 1 ? 's' : ''}</button>
+            <button disabled={!!p.talk?.closed} onClick={() => run('renew', { pid: p.id, wage, years })}>Ofrecer {money2(wage)} · {years} año{years > 1 ? 's' : ''}</button>
             <button className="sec" onClick={close}>Cancelar</button>
           </Modal>
         )}
@@ -492,12 +547,13 @@ function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) =>
           <Modal title={p.listed ? `${p.short} está en venta` : `Vender a ${p.short}`} onClose={close}>
             <p className="small muted">{p.listed ? 'Las ofertas llegan a Mercado › Ofertas.' : `Vale ${money(p.value)}. Si lo pones en venta, los clubes interesados harán ofertas y tú decides.`}</p>
             <button onClick={async () => { await call('setListed', { pid: p.id, listed: !p.listed }); close(); onMsg(p.listed ? 'Ya no está en venta.' : 'En venta: llegarán ofertas.', true); }}>{p.listed ? 'Quitar de la venta' : 'Poner en venta'}</button>
+            <button className="sec" onClick={async () => { await call('setNoSell', { pid: p.id, v: !p.noSell }); close(); onMsg(p.noSell ? 'Vuelve a escuchar ofertas.' : 'Intransferible: no te llegarán ofertas por él.', true); }}>{p.noSell ? 'Volver a escuchar ofertas' : 'Hacerlo intransferible'}</button>
             <button className="sec" onClick={close}>Cancelar</button>
           </Modal>
         )}
         {open === 'loan' && (
           <Modal title={`Ceder a ${p.short}`} onClose={close}>
-            {p.suitors.length === 0 ? <p className="muted">Ahora mismo ningún club le daría minutos. Prueba otra semana.</p> : <p className="small muted">Hasta final de temporada. Si juega, crecerá más que en tu banquillo.</p>}
+            {!p.window ? <p className="muted">El mercado está cerrado: podrás cederlo en enero o en verano. Lo tienes apuntado en Mercado › Cesiones.</p> : p.suitors.length === 0 ? <p className="muted">Ahora mismo ningún club le daría minutos. Prueba otra semana.</p> : <p className="small muted">Hasta final de temporada. Si juega, crecerá más que en tu banquillo.</p>}
             <div className="stackb">
               {p.suitors.map((c) => (
                 <button key={c.id} className="sec loanbtn" onClick={() => run('loanOut', { pid: p.id, clubId: c.id })}><b>{c.name}</b><small>{c.comp} · {c.role} · paga el {Math.round(c.share * 100)} % del sueldo</small></button>
@@ -521,24 +577,41 @@ function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) =>
         </div>
       )}
       {no && <p className="small warn">{no}</p>}
+      {p.pre && (p.pre.ok ? <div className="pacts"><button onClick={() => { setWage(p.pre!.wage); setOpen('pre'); }}>Fichar gratis para julio</button></div> : p.pre.why && !p.nextClub ? <p className="small muted">{p.pre.why}</p> : null)}
+      {open === 'pre' && p.pre && (
+        <Modal title={`${p.short}, para la próxima temporada`} onClose={close}>
+          <p className="small muted">Acaba contrato en junio: no hay que pagar a su club. Quiere {money(p.pre.wage)} al año{p.pre.bonus ? ` y ${money(p.pre.bonus)} de prima al firmar` : ''}. Llegará el 1 de julio.</p>
+          <div className="offrow"><span>Sueldo al año</span><MoneyInput v={wage} onChange={setWage} label="Sueldo" /></div>
+          {yearsSel}
+          {say && <p className="small warn">{say}</p>}
+          <button onClick={() => run('preSign', { pid: p.id, wage, years })}>Firmar para julio</button>
+          <button className="sec" onClick={close}>Cancelar</button>
+        </Modal>
+      )}
       {open === 'offer' && (
         <Modal title={`Oferta por ${p.short}`} onClose={close}>
           {cash && <p className="small muted">Tienes {money(cash.budget)} para fichar y {money(cash.wageRoom)} al año para sueldos.</p>}
-          {p.club && <div className="offrow"><span>Traspaso<small>piden {money(p.ask)}</small></span><MoneyInput v={fee} onChange={setFee} step={fee >= 2e7 ? 1000000 : 250000} /></div>}
-          <div className="offrow"><span>Sueldo al año<small>quiere {money(p.demand)}</small></span><MoneyInput v={wage} onChange={setWage} step={wage >= 5e6 ? 250000 : 50000} /></div>
+          {p.club && <div className="offrow"><span>Traspaso<small>piden {money2(talk.fee)}</small></span><MoneyInput v={fee} onChange={setFee} label="Traspaso" /></div>}
+          {p.club && <Share ask={talk.fee} v={fee} onChange={setFee} />}
+          <div className="offrow"><span>Sueldo al año<small>quiere {money2(talk.wage)}</small></span><MoneyInput v={wage} onChange={setWage} label="Sueldo" /></div>
+          <Share ask={talk.wage} v={wage} onChange={setWage} />
           {yearsSel}
+          <Patience n={talk.patience} />
+          {p.talk && p.talk.closed > 0 && <p className="small warn">Rompieron la negociación: podrás volver en {p.talk.closed} días.</p>}
           {cash && p.club && fee > cash.budget && <p className="small warn">El traspaso se pasa de tu presupuesto.</p>}
           {cash && wage > cash.wageRoom && <p className="small warn">Ese sueldo no te cabe en el límite salarial.</p>}
           {say && <p className="small warn">{say}</p>}
-          <button onClick={() => run('buy', { pid: p.id, fee: p.club ? fee : 0, wage, years })}>Enviar oferta</button>
+          <p className="small muted">Escribe la cantidad que quieras. Cada vuelta que te acerques bajan algo; con ofertas ridículas se levantan.</p>
+          <button disabled={!!p.talk?.closed} onClick={() => run('buy', { pid: p.id, fee: p.club ? fee : 0, wage, years })}>Enviar oferta</button>
           <button className="sec" onClick={close}>Cancelar</button>
         </Modal>
       )}
       {open === 'loanin' && (
         <Modal title={`Pedir cedido a ${p.short}`} onClose={close}>
           <p>Hasta final de temporada. Pagas {p.loanTerms?.fee ? money(p.loanTerms.fee) : 'nada'} por la cesión y su sueldo, {money(p.wage)} al año.</p>
+          <label className="row"><input type="checkbox" checked={opt} onChange={(e) => setOpt(e.target.checked)} /> Con opción de compra: {money(p.optionFee)}</label>
           {say && <p className="small warn">{say}</p>}
-          <button onClick={() => run('loanIn', { pid: p.id })}>Pedir cesión</button>
+          <button onClick={() => run('loanIn', { pid: p.id, option: opt })}>Pedir cesión</button>
           <button className="sec" onClick={close}>Cancelar</button>
         </Modal>
       )}
@@ -546,15 +619,34 @@ function PlayerActions({ p, onMsg }: { p: PD; onMsg: (t: string, ok: boolean) =>
   );
 }
 
-export function MoneyInput({ v, onChange, step }: { v: number; onChange: (v: number) => void; step: number }) {
+/** Cantidad libre: se escribe (en millones o en miles) o se ajusta con los botones, que cambian un 1 % más o menos. */
+export function MoneyInput({ v, onChange, label = 'Cantidad' }: { v: number; onChange: (v: number) => void; label?: string }) {
+  const mil = v < 1e6;
+  const unit = mil ? 1e3 : 1e6;
+  const show = (x: number) => (x / unit).toLocaleString('es-ES', { maximumFractionDigits: mil ? 0 : x < 1e7 ? 3 : 2, useGrouping: false });
+  const [txt, setTxt] = useState<string | null>(null);
+  const step = v >= 5e7 ? 5e5 : v >= 1e7 ? 1e5 : v >= 2e6 ? 5e4 : v >= 2e5 ? 1e4 : 5e3;
+  const done = () => {
+    if (txt === null) return;
+    const n = Number(txt.replace(',', '.').replace(/[^\d.]/g, ''));
+    if (txt.trim() && Number.isFinite(n)) onChange(Math.round((n * unit) / 1e3) * 1e3);
+    setTxt(null);
+  };
   return (
-    <span className="kinput">
-      <button className="sec small-btn" onClick={() => onChange(Math.max(0, v - step))}>−</button>
-      <b>{money(v)}</b>
-      <button className="sec small-btn" onClick={() => onChange(v + step)}>+</button>
+    <span className="minput">
+      <button className="sec small-btn" aria-label={`${label}: menos`} onClick={() => onChange(Math.max(0, v - step))}>−</button>
+      <span className="mfield"><input type="text" inputMode="decimal" aria-label={`${label}, en ${mil ? 'miles de euros' : 'millones de euros'}`} value={txt ?? show(v)} onFocus={(e) => { setTxt(show(v)); const t = e.target; setTimeout(() => t.select(), 0); }} onChange={(e) => setTxt(e.target.value)} onBlur={done} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} /><i>{mil ? 'mil €' : 'M€'}</i></span>
+      <button className="sec small-btn" aria-label={`${label}: más`} onClick={() => onChange(v + step)}>+</button>
     </span>
   );
 }
+const money2 = (x: number) => (x >= 1e6 ? `${(x / 1e6).toLocaleString('es-ES', { maximumFractionDigits: 2 })} M€` : `${Math.round(x / 1e3).toLocaleString('es-ES')} mil €`);
+/** Atajos: qué parte de lo que piden se ofrece. */
+function Share({ ask, v, onChange }: { ask: number; v: number; onChange: (v: number) => void }) {
+  if (!ask) return null;
+  return <div className="sharebar">{[70, 80, 90, 100].map((k) => <button key={k} className={Math.abs(v / ask - k / 100) < 0.004 ? 'on' : ''} onClick={() => onChange(Math.round((ask * k) / 100 / 1e3) * 1e3)}>{k} %</button>)}<span className="small muted">{Math.round((v / ask) * 100)} % de lo que piden</span></div>;
+}
+const Patience = ({ n }: { n: number }) => <p className="small patience">Paciencia <span aria-label={`${n} de 4`}>{[0, 1, 2, 3].map((i) => <i key={i} className={i < n ? (n <= 1 ? 'low' : 'on') : ''} />)}</span></p>;
 
 /* ================= Competición ================= */
 export type WorldInfo = ReturnType<typeof import('../core/queries').worldInfo>;
@@ -939,7 +1031,7 @@ function CalendarView({ clubId, nav }: { clubId: number; nav: Nav }) {
 /* ================= Mercado ================= */
 type SP = ReturnType<typeof import('../core/queries').searchPlayers>[number];
 export function MarketScreen({ nav }: { nav: Nav }) {
-  const [tab, setTab] = useSticky<'rec' | 'search' | 'offers' | 'moves'>('mkTab', 'rec');
+  const [tab, setTab] = useSticky<'rec' | 'search' | 'watch' | 'loans' | 'offers' | 'moves'>('mkTab', 'rec');
   const { data: cash } = useData<ReturnType<typeof import('../core/queries').moneyOf>>('money', {}, []);
   return (
     <div>
@@ -947,33 +1039,45 @@ export function MarketScreen({ nav }: { nav: Nav }) {
         <div className="budget">
           <div><small>Para fichar</small><b className={cash.budget < 5e5 ? 'low' : ''}>{money(cash.budget)}</b></div>
           <div><small>Libre para sueldos</small><b className={cash.wageRoom <= 0 ? 'low' : ''}>{money(cash.wageRoom)}<span className="small muted">/año</span></b></div>
-          {!cash.window && <p className="small muted">Mercado cerrado: abre en verano y en enero. Mientras, puedes mirar y renovar.</p>}
+          {!cash.window && <p className="small muted">Mercado cerrado: abre en verano y en enero. Mientras, puedes seguir a jugadores, renovar y, desde enero, firmar a quien acabe contrato.</p>}
         </div>
       )}
-      <Tabs value={tab} onChange={setTab} options={[['rec', 'Recomendados'], ['search', 'Buscar'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
+      <Tabs value={tab} onChange={setTab} options={[['rec', 'Recomendados'], ['search', 'Buscar'], ['watch', 'Seguimiento'], ['loans', 'Cesiones'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
       {tab === 'rec' && <Recommended nav={nav} />}
       {tab === 'search' && <Search nav={nav} />}
+      {tab === 'watch' && <WatchView nav={nav} />}
+      {tab === 'loans' && <LoansView nav={nav} />}
       {tab === 'offers' && <Offers nav={nav} />}
       {tab === 'moves' && <Moves nav={nav} />}
     </div>
   );
 }
 
+const SEARCH_POS: Pos[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
 type Rec = ReturnType<typeof import('../core/queries').recommended>;
 function Recommended({ nav }: { nav: Nav }) {
-  const { data, error } = useData<Rec>('recommended', {}, []);
-  if (!data) return <Loading error={error} />;
+  const [at, setAt] = useSticky<Pos | ''>('mkRec', '');
+  const [role, setRole] = useSticky<string>('mkRole', '');
+  const useRole = at && rolesFor(at).some((r) => r.key === role) ? role : '';
+  const { data, error } = useData<Rec>('recommended', { at: at || undefined, role: useRole || undefined }, [at, useRole]);
+  const ready = data && (data.at ?? '') === at && ((data as { role?: string | null }).role ?? '') === useRole;
   return (
     <>
-      <p className="small muted">Lo que más falta te hace, con gente que puedes pagar y que querría venir.</p>
-      {data.groups.map((g) => (
-        <section key={g.pos} className="recg">
-          <h3>{POS_NAME[g.pos]} <span className="chip mini">{g.starter ? 'Titular' : 'Recambio'}</span></h3>
+      <div className="chips wrap">
+        <button className={`chip ${at ? '' : 'on'}`} onClick={() => setAt('')}>Lo que falta</button>
+        {SEARCH_POS.map((p) => <button key={p} className={`chip ${at === p ? 'on' : ''}`} aria-label={POS_NAME[p]} onClick={() => setAt(at === p ? '' : p)}>{posEs(p)}</button>)}
+      </div>
+      {at && <RoleChips at={at} v={useRole} on={setRole} />}
+      <p className="small muted">{at ? `${POS_NAME[at]}: gente que puedes pagar y que querría venir.` : 'Lo que más falta te hace, con gente que puedes pagar y que querría venir. Toca un puesto para buscar solo ahí.'}</p>
+      {!ready ? <Loading error={error} /> : data.groups.map((g) => (
+        <section key={g.title ?? g.pos} className="recg">
+          <h3>{g.title ?? <>{POS_NAME[g.pos]} <span className="chip mini">{g.starter ? 'Titular' : 'Recambio'}</span></>}</h3>
           <p className="small muted">{g.why}</p>
-          {g.list.length === 0 && <p className="small">Nadie que lo mejore entra ahora en tu presupuesto.</p>}
+          {g.list.length === 0 && <p className="small">{g.title && g.title !== 'Para jugar ya' ? 'Ahora mismo no hay nadie así a tu alcance.' : 'Nadie que lo mejore entra ahora en tu presupuesto.'}</p>}
           {g.list.map((x) => (
             <button key={x.id} className="recp" onClick={() => nav.player(x.id)}>
               <Ovr v={x.v} />
+              {x.made !== null && <Face seed={x.made} nat={x.nat} age={x.age} size={32} />}
               <span className="ri"><b>{x.short}</b><small>{x.club} · {x.age} años{x.pot > x.ovr + 1 ? ` · pot. ${x.pot}` : ''}{x.cupo === 'EXT' ? ' · EXT' : ''}</small></span>
               <span className="rm"><b>{x.fee ? money(x.fee) : 'Libre'}</b><small>{money(x.wage)}/año</small></span>
             </button>
@@ -984,21 +1088,34 @@ function Recommended({ nav }: { nav: Nav }) {
   );
 }
 
+/** Estilo de juego dentro de un puesto: no es lo mismo un lateral que un carrilero. */
+function RoleChips({ at, v, on }: { at: Pos; v: string; on: (r: string) => void }) {
+  const list = rolesFor(at);
+  if (list.length < 2) return null;
+  return (
+    <>
+      <div className="chips wrap rolechips"><button className={`chip ${v ? '' : 'on'}`} onClick={() => on('')}>Cualquier estilo</button>{list.map((r) => <button key={r.key} className={`chip ${v === r.key ? 'on' : ''}`} onClick={() => on(v === r.key ? '' : r.key)}>{r.name}</button>)}</div>
+      {v && <p className="small muted">{list.find((r) => r.key === v)?.desc}</p>}
+    </>
+  );
+}
+
 function Search({ nav }: { nav: Nav }) {
-  const [q, setQ] = useSticky('mkQ', { text: '', pos: [] as string[], minOvr: 0, maxAge: 0, maxValue: 0, where: 'all' as string });
+  const [q, setQ] = useSticky('mkQ', { text: '', pos: [] as string[], minOvr: 0, maxAge: 0, maxValue: 0, where: 'all' as string, role: '' });
+  const role = q.pos.length === 1 && rolesFor(q.pos[0] as Pos).some((r) => r.key === q.role) ? q.role : '';
   const world = useWorld();
-  const args = useMemo(() => ({ text: q.text || undefined, pos: q.pos, minOvr: q.minOvr || undefined, maxAge: q.maxAge || undefined, maxValue: q.maxValue || undefined, where: q.where }), [q]);
+  const args = useMemo(() => ({ text: q.text || undefined, pos: q.pos, minOvr: q.minOvr || undefined, maxAge: q.maxAge || undefined, maxValue: q.maxValue || undefined, where: q.where, role: role || undefined }), [q, role]);
   const { data, error } = useData<SP[]>('search', args, [JSON.stringify(args)]);
-  const POS: Pos[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
   return (
     <section>
       <input type="text" placeholder="Nombre…" value={q.text} onChange={(e) => setQ({ ...q, text: e.target.value })} />
       <div className="chips wrap">
-        {POS.map((p) => <button key={p} className={`chip ${q.pos.includes(p) ? 'on' : ''}`} onClick={() => setQ({ ...q, pos: q.pos.includes(p) ? q.pos.filter((x) => x !== p) : [...q.pos, p] })}>{posEs(p)}</button>)}
+        {SEARCH_POS.map((p) => <button key={p} className={`chip ${q.pos.includes(p) ? 'on' : ''}`} onClick={() => setQ({ ...q, pos: q.pos.includes(p) ? q.pos.filter((x) => x !== p) : [...q.pos, p] })}>{posEs(p)}</button>)}
       </div>
+      {q.pos.length === 1 && <RoleChips at={q.pos[0] as Pos} v={role} on={(r) => setQ({ ...q, role: r })} />}
       <div className="filters">
         <select value={q.where} onChange={(e) => setQ({ ...q, where: e.target.value as typeof q.where })}>
-          <option value="all">Mi país</option><option value="l1">1.ª división</option><option value="l2">2.ª división</option><option value="foreign">Resto del mundo</option>{(world?.foreign ?? []).map((f) => <option key={f.id} value={`c${f.id}`}>{f.name}</option>)}<option value="free">Agentes libres</option><option value="listed">Transferibles</option>
+          <option value="all">Mi país</option><option value="l1">1.ª división</option><option value="l2">2.ª división</option><option value="foreign">Resto del mundo</option>{(world?.foreign ?? []).map((f) => <option key={f.id} value={`c${f.id}`}>{f.name}</option>)}<option value="free">Agentes libres</option><option value="listed">En venta (rebajados)</option><option value="ending">Acaban contrato</option>
         </select>
         <select value={q.minOvr} onChange={(e) => setQ({ ...q, minOvr: Number(e.target.value) })}>
           <option value={0}>Media</option>{[60, 65, 70, 75, 80, 85].map((v) => <option key={v} value={v}>Desde {v}</option>)}
@@ -1012,12 +1129,14 @@ function Search({ nav }: { nav: Nav }) {
       </div>
       {!data ? <Loading error={error} /> : (
         <Table id="search" rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} page={60} cols={[
-          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span>{r.short}{r.listed ? ' 💲' : ''}</span> },
+          { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname">{r.made !== null && <Face seed={r.made} nat={r.nat} age={r.age} size={20} />}{r.short}{r.listed ? ' 💲' : ''}{r.next ? ' 👋' : ''}</span> },
           { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} /> },
           { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
+          ...(role ? [{ key: 'inrole', label: 'En ese rol', value: (r: SP) => r.inRole ?? 0, render: (r: SP) => <Ovr v={r.inRole ?? 0} /> }] : []),
           { key: 'pot', label: 'Pot', value: (r) => r.pot },
           { key: 'age', label: 'Edad', value: (r) => r.age },
           { key: 'club', label: 'Club', left: true, value: (r) => r.club ?? 'Libre' },
+          ...(q.where === 'listed' || q.where === 'ending' ? [{ key: 'ask', label: 'Piden', value: (r: SP) => r.ask, render: (r: SP) => <b className={r.ask < r.value * 0.8 ? 'good' : ''}>{money(r.ask)}</b> }] : []),
           { key: 'val', label: 'Valor', value: (r) => r.value, render: (r) => money(r.value) },
           { key: 'cupo', label: 'Cupo', value: (r) => r.cupo, render: (r) => <Cupo c={r.cupo} /> },
         ]} />
@@ -1034,19 +1153,43 @@ function Offers({ nav }: { nav: Nav }) {
     try { setMsg(await call<string>('acceptOffer', { id, accept })); } catch (e) { setMsg((e as Error).message); }
     notifyChange();
   };
+  const [more, setMore] = useState<{ o: Off; v: number } | null>(null);
   if (!data) return <Loading error={error} />;
+  const Card = ({ o }: { o: Off }) => {
+    const d = Math.round((o.fee / Math.max(1, o.value) - 1) * 100);
+    return (
+      <div className={`offer2 ${o.listed ? 'sale' : 'nosale'}`}>
+        <div className="otag">{o.listed ? 'Lo tienes en venta' : 'No está en venta'}<span>caduca en {o.left} d</span></div>
+        <button className="ohead" onClick={() => nav.player(o.player_id)}>
+          <PosTag p={o.pos} />
+          {o.made !== null && <Face seed={o.made} nat={o.nat} age={o.age} size={34} />}
+          <span className="ri"><b>{o.short}</b><small>{o.age} años · pot. {o.pot} · {o.role}{o.mins ? ` · ${f0(o.mins)} min` : ''}{o.rating ? ` · nota ${o.rating.toFixed(2).replace('.', ',')}` : ''}</small></span>
+          <Ovr v={o.ovr} />
+        </button>
+        <p>El <b>{o.club}</b> ofrece <b className={d >= 0 ? 'good' : 'bad'}>{money(o.fee)}</b> <span className="small muted">({d >= 0 ? '+' : ''}{d} % sobre su valor, {money(o.value)})</span></p>
+        <p className="small muted">{o.cover < ({ GK: 1 } as Record<string, number>)[o.pos]! || o.cover < 3 && o.pos !== 'GK' ? '⚠️ Si se va, te quedas corto en su línea.' : o.role === 'Titular' ? 'Es titular: tendrás que sustituirlo.' : 'Tienes gente de sobra en su línea.'} Contrato hasta {o.contract + 1}, cobra {money(o.wage)}.</p>
+        <div className="row tight">
+          <button className="small-btn" onClick={() => answer(o.id, true)}>Aceptar</button>
+          <button className="sec small-btn" onClick={() => setMore({ o, v: Math.round((o.fee * 1.15) / 5e4) * 5e4 })}>Pedir más</button>
+          <button className="sec small-btn" onClick={() => answer(o.id, false)}>Rechazar</button>
+        </div>
+      </div>
+    );
+  };
+  const sale = data.filter((o) => o.listed), rest = data.filter((o) => !o.listed);
   return (
     <section>
       {data.length === 0 && <p className="muted">No hay ofertas pendientes. Pon jugadores en venta desde su ficha para recibirlas.</p>}
-      {data.map((o) => (
-        <div key={o.id} className="offer">
-          <div><b className="tap" onClick={() => nav.player(o.player_id)}>{o.short}</b> · {o.club} ofrece <b>{money(o.fee)}</b> <span className="muted small">(valor {money(o.value)})</span></div>
-          <div className="row tight">
-            <button className="small-btn" onClick={() => answer(o.id, true)}>Aceptar</button>
-            <button className="sec small-btn" onClick={() => answer(o.id, false)}>Rechazar</button>
-          </div>
-        </div>
-      ))}
+      {sale.length > 0 && <><h3>Por los que tienes en venta</h3>{sale.map((o) => <Card key={o.id} o={o} />)}</>}
+      {rest.length > 0 && <><h3>Por los que no vendes</h3><p className="small muted">Nadie los ha puesto en el mercado: preguntan ellos. Si no quieres oír hablar de uno, hazlo intransferible en su ficha.</p>{rest.map((o) => <Card key={o.id} o={o} />)}</>}
+      {more && (
+        <Modal title={`Pedir más por ${more.o.short}`} onClose={() => setMore(null)}>
+          <p className="small muted">El {more.o.club} ofrece {money2(more.o.fee)}. Vale {money(more.o.value)}. Si pides demasiado, se retiran.</p>
+          <div className="offrow"><span>Pides</span><MoneyInput v={more.v} onChange={(v) => setMore({ ...more, v })} label="Precio" /></div>
+          <button onClick={async () => { const r = await call<{ ok: boolean; msg: string }>('counterOffer', { id: more.o.id, fee: more.v }).catch((e: Error) => ({ ok: false, msg: e.message })); setMsg(r.msg); setMore(null); notifyChange(); }}>Pedir {money2(more.v)}</button>
+          <button className="sec" onClick={() => setMore(null)}>Cancelar</button>
+        </Modal>
+      )}
       <Toast text={msg} />
     </section>
   );

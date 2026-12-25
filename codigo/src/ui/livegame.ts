@@ -6,7 +6,7 @@ import { type Intervention, Match, type MatchEvent, setCalibration } from '../co
 import type { LivePrep } from '../core/game';
 import { ENGINE_VERSION } from '../core/schema';
 import type { Tactic } from '../core/tactics';
-import { type Clip, LAG, Scout, pickClips } from '../core/director';
+import { type Clip, LAG, Scout, clipTitle, gapText, pickClips } from '../core/director';
 
 import { sound } from './sound';
 
@@ -23,9 +23,11 @@ export interface PitchView {
   snapCamera(): void;
 }
 export type Speed = 1 | 2 | 4 | 8;
+/** Lo que hace solo tu entrenador durante el partido. */
+export type Auto = boolean | 'cambios';
 export type Mode = 'resumen' | 'entero';
 export interface LiveOpts { speed: Speed; mode: Mode; minutes: number; replays: boolean }
-type LogItem = { n: number } & ({ k: 'apply'; iv: Intervention } | { k: 'reform'; t: Tactic } | { k: 'swap'; a: number; b: number } | { k: 'ai'; v: boolean });
+type LogItem = { n: number } & ({ k: 'apply'; iv: Intervention } | { k: 'reform'; t: Tactic } | { k: 'swap'; a: number; b: number } | { k: 'ai'; v: Auto });
 interface Saved { v: 2; eng?: string; fixture: number; seed: number; n: number; log: LogItem[]; at: number }
 export interface Replay { m: Match; from: number; to: number; label: string; kind: 'goal' | 'chance' }
 
@@ -49,7 +51,7 @@ const run = (m: Match, it: LogItem, me: 0 | 1): string | null => {
   if (it.k === 'apply') return m.apply(it.iv);
   if (it.k === 'reform') m.reform(me, it.t);
   else if (it.k === 'swap') m.swapSlots(me, it.a, it.b);
-  else m.teams[me].ai = it.v;
+  else { m.teams[me].ai = it.v !== false; m.onlySubs[me] = it.v === 'cambios'; }
   return null;
 };
 
@@ -63,12 +65,21 @@ export class LiveGame {
   halfTime = false;
   /** Entre jugada y jugada. */
   gap = false;
+  /** Lo que ha pasado mientras no se veía y con qué arranca lo siguiente. */
+  gapInfo: { from: string; lines: string[]; next: string | null } | null = null;
   score: [number, number];
   replay: Replay | null = null;
   replays: Replay[] = [];
   banner: MatchEvent | null = null;
   /** Lo que se ha visto ya (los eventos no salen antes que la imagen). */
   shown: MatchEvent[] = [];
+  /** Fundido corto al cambiar de imagen (repeticiones, segunda parte). */
+  veil = false;
+  private blink() {
+    this.veil = true;
+    setTimeout(() => { this.veil = false; this.onChange(); }, 260);
+  }
+  private fresh = false;
   onChange: () => void = () => {};
   private log: LogItem[] = [];
   private scout: Scout | null = null;
@@ -76,6 +87,7 @@ export class LiveGame {
   private clip: Clip | null = null;
   private to = 0;
   private gapT = 0;
+  private hurry = 1;
   private n = 0;
   private rn = 0;
   private evIdx = 0;
@@ -127,6 +139,8 @@ export class LiveGame {
     if (this.replay) return this.endReplay();
     this.halfTime = false;
     this.playing = true;
+    // la segunda parte arranca con todos en su sitio, detrás de un fundido (en el descanso nadie cambia de campo de golpe)
+    if (this.fresh) { this.fresh = false; this.blink(); this.sync(); }
     if (!this.scout) this.plan();
     this.onChange();
   }
@@ -167,7 +181,7 @@ export class LiveGame {
     this.clips = [];
     const n = this.match.stepN;
     // mientras se mira lo que viene, se sigue viendo el juego
-    this.clip = { a: n, b: Math.max(n + (kickoff ? 34 : 15), this.gap ? 0 : this.clip?.b ?? 0), w: 1, goal: false };
+    this.clip = { a: n, b: Math.max(n + (kickoff ? 34 : 15), this.gap ? 0 : this.clip?.b ?? 0), w: 1, goal: false, team: -1, org: 'kickoff' };
     this.startN = n;
     this.gap = false;
   }
@@ -180,7 +194,7 @@ export class LiveGame {
     const half = this.opts.minutes * 60 * (this.half <= 2 ? 0.5 : 0.17);
     // se descuenta lo que se va en saltos y en repetir los goles
     const goals = s.moments.filter((x) => x.kind === 'goal' && x.b > n).length;
-    const budget = half * Math.min(1, Math.max(0, s.end - n) / spanAll) * 0.86 - (this.opts.replays ? goals * 8 : 0);
+    const budget = half * Math.min(1, Math.max(0, s.end - n) / spanAll) * 0.82 - (this.opts.replays ? goals * 8 : 0);
     this.clips = pickClips(s.moments, n, s.end, budget);
   }
   private sync() {
@@ -226,7 +240,7 @@ export class LiveGame {
         const s = [...this.snaps].reverse().find((x) => x.n <= en - 18);
         if (s && !quiet && (e.kind === 'save_big' || e.kind === 'post' || e.kind === 'pen_miss' || (e.xg ?? 0) >= 0.22)) this.keep({ m: s.m, from: Math.max(s.n + 1, en - 17), to: en + 5, label: `${e.min} ${e.text}`, kind: 'chance' });
       }
-      if (!quiet && ['goal', 'red', 'penalty', 'injury', 'pen_miss', 'save_big', 'post', 'sub'].includes(e.kind)) this.banner = e;
+      if (!quiet && ['goal', 'red', 'penalty', 'injury', 'pen_miss', 'save_big', 'post', 'sub'].includes(e.kind) || (!quiet && e.kind === 'tactic')) this.banner = e;
       if (e.kind === 'injury' && e.team === this.me && !this.match.teams[this.me].ai) { this.onInjury(); }
     }
     if (ch) this.onChange();
@@ -257,9 +271,10 @@ export class LiveGame {
     }
     const sp = this.opts.speed;
     if (this.gap) return this.frameGap(dt);
-    let rate: number = sp;
-    // con el balón muerto (saques, celebraciones largas) el tiempo corre algo más
-    if (m.ball === 'dead' && m.dead && m.dead.t > 4 && (m.dead.kind !== 'kickoff' || m.dead.t < 38)) rate *= 3;
+    // con el balón muerto (saques, celebraciones largas) el tiempo corre algo más, sin tirones: acelera y frena poco a poco
+    const slow = m.ball === 'dead' && m.dead && m.dead.t > 3.5 && (m.dead.kind !== 'kickoff' || m.dead.t < 38);
+    this.hurry += ((slow ? (this.opts.mode === 'entero' ? 1.6 : 2.4) : 1) - this.hurry) * Math.min(1, dt * 3);
+    const rate = sp * this.hurry;
     this.n += dt * 5 * rate;
     let guard = 0;
     while (v.lastN < this.n + LAG && !m.finished && m.half === this.half && guard++ < 60) this.stepOne();
@@ -281,6 +296,8 @@ export class LiveGame {
       this.to = to;
       this.gap = true;
       this.gapT = 0;
+      const nm = [m.teams[0].name, m.teams[1].name] as [string, string], a = this.scout.at(m.stepN), b = this.scout.at(to);
+      this.gapInfo = { from: a.min, lines: gapText(a, b, nm, this.scout.between(m.stepN, to), m.dead?.kind === 'corner'), next: nx ? clipTitle(nx, nm) : null };
       this.onChange();
     }
   }
@@ -288,10 +305,11 @@ export class LiveGame {
   /** Salto entre jugadas: la imagen se funde y corre el reloj. */
   private frameGap(dt: number) {
     const m = this.match, v = this.view!;
-    const D = { 1: 1.3, 2: 0.9, 4: 0.6, 8: 0.45 }[this.opts.speed];
+    // el tiempo justo para leerlo
+    const D = { 1: 1.35, 2: 0.95, 4: 0.6, 8: 0.45 }[this.opts.speed] + Math.min(3, this.gapInfo?.lines.length ?? 0) * (this.opts.speed === 1 ? 0.4 : 0.25);
     this.gapT += dt;
-    if (this.gapT < 0.2) { this.n += dt * 5; v.render(Math.min(this.n, v.lastN), dt, dt); return; }
-    const goal = Math.min(1, (this.gapT - 0.2) / (D - 0.2));
+    if (this.gapT < 0.25) { this.n += dt * 5; v.render(Math.min(this.n, v.lastN), dt, dt); return; }
+    const goal = Math.min(1, (this.gapT - 0.25) / (D - 0.25));
     const from = (this.gapFrom ??= m.stepN);
     const until = Math.min(this.to - LAG, from + (this.to - LAG - from) * goal);
     const t0 = performance.now();
@@ -324,7 +342,7 @@ export class LiveGame {
     this.pendingReplay = null;
     this.snaps = [];
     this.score = [...this.match.score];
-    this.sync();
+    if (this.halfTime) this.fresh = true; else this.sync();
     this.save();
     this.onChange();
   }
@@ -350,6 +368,7 @@ export class LiveGame {
     while (m.stepN < r.from - 1) m.step();
     this.replay = { ...r, m };
     this.autoReplay = auto && this.playing;
+    this.blink();
     if (!this.replaying) this.camBefore = v.cam;
     this.replaying = true;
     v.reset(m);
@@ -370,6 +389,7 @@ export class LiveGame {
     if (!this.replay) return;
     this.replay = null;
     this.replaying = false;
+    this.blink();
     if (this.view) this.view.cam = this.camBefore;
     this.sync();
     if (!this.autoReplay) this.playing = false;

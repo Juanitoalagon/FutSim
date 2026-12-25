@@ -157,18 +157,111 @@ export interface Instructions {
   tackling: 'suave' | 'normal' | 'duro';
   offside: boolean;
   timeWasting: boolean;
+  /** Cómo se transforma el dibujo con balón y sin él (las tácticas de antes de la 2.1 no lo traen: 'base'). */
+  shapeAtt?: ShapeAtt;
+  shapeDef?: ShapeDef;
+  /** Marcaje al hombre a la estrella rival: lo decide el entrenador en cada partido, salvo que se apague. */
+  manMark?: 'auto' | 'no';
+  /** Dos contra uno a quien se va siempre de su par: también automático, salvo que se apague. */
+  double?: 'auto' | 'no';
+}
+export type ShapeAtt = 'base' | 'laterales' | 'izquierda' | 'derecha' | 'salida3' | 'pivote';
+export type ShapeDef = 'base' | 'cinco' | 'extremos' | 'dos' | 'cerrado';
+export const SHAPE_ATT: Record<ShapeAtt, [string, string]> = {
+  base: ['Como el dibujo', 'Cada uno sube según su rol.'],
+  laterales: ['Laterales de extremos', 'Los dos laterales suben hasta arriba y los extremos se meten por dentro.'],
+  izquierda: ['Sube el lateral izquierdo', 'El izquierdo hace de extremo y el derecho se queda de tercer central.'],
+  derecha: ['Sube el lateral derecho', 'El derecho hace de extremo y el izquierdo se queda de tercer central.'],
+  salida3: ['Salida de tres', 'Un medio baja entre los centrales y los laterales suben.'],
+  pivote: ['Un central al medio', 'Un central se adelanta de mediocentro para tener uno más en el medio.'],
+};
+export const SHAPE_DEF: Record<ShapeDef, [string, string]> = {
+  base: ['Como el dibujo', 'Se defiende con las líneas del dibujo.'],
+  cinco: ['Cinco atrás', 'Un medio baja de quinto defensa.'],
+  extremos: ['Extremos que bajan', 'Los de banda ayudan a su lateral hasta el fondo.'],
+  dos: ['4-4-2 sin balón', 'Los de banda bajan al medio y el mediapunta se queda con el delantero.'],
+  cerrado: ['Autobús', 'Un medio baja de quinto defensa y los de banda también defienden.'],
+};
+/**
+ * Dónde juega cada uno de verdad con balón o sin él: [fila, carril] por hueco del dibujo. Un mismo once puede defender
+ * con cinco y atacar con los laterales de extremos.
+ */
+export function phaseSlots(slots: { row: number; col: number; role: string; pid?: number | null }[], I: Pick<Instructions, 'shapeAtt' | 'shapeDef'>, attacking: boolean): { row: number; col: number }[] {
+  const out = slots.map((s) => ({ row: s.row, col: s.col }));
+  const find = (f: (s: { row: number; col: number }, i: number) => boolean) => out.map((s, i) => ({ s, i })).filter((x) => f(x.s, x.i)).map((x) => x.i);
+  const back = (c: number) => find((s) => s.col === c && (s.row === 1 || s.row === 2))[0];
+  const cbs = () => find((s) => s.row === 1 && s.col >= 1 && s.col <= 3);
+  // el medio más defensivo
+  const anchor = () => find((s) => (s.row === 2 || s.row === 3) && s.col >= 1 && s.col <= 3).sort((a, b) => { const v = (i: number) => (out[i]!.row === 2 ? 1 : 0) + ROLE[slots[i]!.role]!.b.back - ROLE[slots[i]!.role]!.b.up; return v(b) - v(a) || a - b; })[0];
+  const set = (i: number | undefined, row: number, col: number) => { if (i !== undefined) out[i] = { row, col }; };
+  const up = (c: 0 | 4) => {
+    const i = back(c);
+    if (i === undefined) return;
+    // el extremo de ese lado deja la banda y juega por dentro
+    for (const w of find((s) => s.col === c && s.row >= 3)) set(w, out[w]!.row, c ? 3 : 1);
+    set(i, 3, c);
+  };
+  if (attacking) {
+    const k = I.shapeAtt ?? 'base';
+    if (k === 'laterales') { up(0); up(4); }
+    if (k === 'izquierda' || k === 'derecha') {
+      const c = k === 'izquierda' ? 0 : 4, o = back(c ? 0 : 4);
+      up(c);
+      // con dos centrales, el otro lateral cierra de tercero
+      if (cbs().length === 2) { const [a, b] = cbs(); set(o, 1, c ? 1 : 3); set(c ? a : b, 1, 2); set(c ? b : a, 1, c ? 3 : 1); }
+    }
+    if (k === 'salida3' && cbs().length <= 2) { set(anchor(), 1, 2); for (const c of [0, 4] as const) set(back(c), 3, c); }
+    if (k === 'pivote') { const l = cbs(); if (l.length >= 2) { const i = l.length >= 3 ? l.find((x) => out[x]!.col === 2) ?? l[0]! : l.sort((a, b) => ROLE[slots[b]!.role]!.b.through - ROLE[slots[a]!.role]!.b.through || a - b)[0]!; set(i, 2, 2); if (l.length === 2) { const o = l.find((x) => x !== i)!; set(o, 1, 2); for (const c of [0, 4] as const) { const b = back(c); if (b !== undefined && out[b]!.row <= 2) set(b, 1, c ? 3 : 1); } } } }
+  } else {
+    const k = I.shapeDef ?? 'base';
+    if ((k === 'cinco' || k === 'cerrado') && cbs().length <= 2) set(anchor(), 1, 2);
+    if (k === 'extremos' || k === 'cerrado') for (const c of [0, 4]) for (const w of find((s) => s.col === c && s.row >= 3)) set(w, back(c) === undefined ? 2 : 3, c);
+    if (k === 'dos') { for (const c of [0, 4]) for (const w of find((s) => s.col === c && s.row === 4)) set(w, 3, c); if (find((s) => s.row === 5).length < 2) { const w = find((s) => s.row === 4 && s.col >= 1 && s.col <= 3)[0]; if (w !== undefined) { set(w, 5, 3); const st = find((s, i) => s.row === 5 && i !== w)[0]; set(st, 5, 1); } } }
+  }
+  return out;
 }
 export const DEFAULT_INSTR: Instructions = {
   mentality: 3, passing: 50, tempo: 50, width: 50, focus: 'mix', crosses: 50, longShots: 50, counter: false, dribble: 50,
   line: 50, press: 50, compact: 50, tackling: 'normal', offside: false, timeWasting: false,
 };
 
+/** Planes rápidos: se ponen de un toque en Táctica o en pleno partido. */
+export type PlanKey = 'mio' | 'equilibrado' | 'ataque' | 'todo' | 'contra' | 'defensa' | 'autobus';
+export const PLANS: Record<Exclude<PlanKey, 'mio'>, { name: string; icon: string; what: string; want?: 'att' | 'def'; instr: Partial<Instructions> }> = {
+  equilibrado: { name: 'Equilibrado', icon: '⚖️', what: 'Orden y balón, sin arriesgar de más.', instr: { mentality: 3, line: 50, press: 50, compact: 50, width: 50, tempo: 50, passing: 45, counter: false, timeWasting: false, shapeAtt: 'base', shapeDef: 'base' } },
+  ataque: { name: 'Ataque', icon: '⬆️', what: 'Línea adelantada, presión y laterales arriba.', instr: { mentality: 4, line: 60, press: 64, compact: 50, width: 60, tempo: 60, counter: false, timeWasting: false, shapeAtt: 'laterales', shapeDef: 'base' } },
+  todo: { name: 'Todo al ataque', icon: '🔥', what: 'Un atacante más, todos arriba y centros. Atrás quedas vendido.', want: 'att', instr: { mentality: 5, line: 68, press: 75, compact: 45, width: 65, tempo: 72, crosses: 70, counter: false, timeWasting: false, shapeAtt: 'laterales', shapeDef: 'base' } },
+  contra: { name: 'Contragolpe', icon: '⚡', what: 'Esperar juntos y salir rápido a la espalda.', instr: { mentality: 2, line: 36, press: 38, compact: 62, passing: 70, tempo: 66, counter: true, timeWasting: false, shapeAtt: 'base', shapeDef: 'extremos' } },
+  defensa: { name: 'Defensivo', icon: '⬇️', what: 'Bloque medio y los de banda ayudando.', instr: { mentality: 2, line: 38, press: 40, compact: 64, tempo: 42, counter: true, timeWasting: false, shapeAtt: 'base', shapeDef: 'extremos' } },
+  autobus: { name: 'Autobús', icon: '🚌', what: 'Cinco atrás, dos líneas pegadas y a perder tiempo.', want: 'def', instr: { mentality: 1, line: 22, press: 22, compact: 80, tempo: 32, passing: 62, counter: true, timeWasting: true, shapeAtt: 'base', shapeDef: 'cerrado' } },
+};
+
+/** Lanzadores: `fk` y `ck` desde la izquierda (y todo, en partidas antiguas); `fkR` y `ckR`, desde la derecha. */
+export interface Takers { pk: number | null; fk: number | null; ck: number | null; fkR?: number | null; ckR?: number | null }
+export const TAKERS = ['pk', 'fk', 'fkR', 'ck', 'ckR'] as const;
+export const TAKER_NAME: Record<(typeof TAKERS)[number], string> = { pk: 'Penaltis', fk: 'Faltas desde la izquierda', fkR: 'Faltas desde la derecha', ck: 'Córners desde la izquierda', ckR: 'Córners desde la derecha' };
+/** Lo bueno que es cada uno para cada balón parado: cuenta el efecto y que la rosca se cierre hacia la portería. */
+export function takerRating(p: { attrs: Attrs; foot: Foot }, k: (typeof TAKERS)[number]): number {
+  const a = p.attrs;
+  if (k === 'pk') return a.penalties * 0.8 + a.composure * 0.2;
+  const inside = (k === 'fkR' || k === 'ckR') === (p.foot === 'I') ? 4 : 0;
+  return (k[0] === 'f' ? a.fk_accuracy * 0.7 + a.curve * 0.3 : a.crossing * 0.6 + a.curve * 0.4) + inside;
+}
+/** Rellena los que falten (o todos, si no hay `prev`) con el mejor de los que juegan. */
+export function pickTakers(on: { id: number; attrs: Attrs; foot: Foot }[], prev?: Takers): Takers {
+  const out = {} as Record<(typeof TAKERS)[number], number | null>;
+  for (const k of TAKERS) {
+    const was = prev?.[k];
+    out[k] = was != null && on.some((p) => p.id === was) ? was : ([...on].sort((x, y) => takerRating(y, k) - takerRating(x, k) || x.id - y.id)[0]?.id ?? null);
+  }
+  return out;
+}
 export interface Tactic {
   formation: string;
   slots: Slot[];
   bench: number[];
   instr: Instructions;
-  takers: { pk: number | null; fk: number | null; ck: number | null };
+  takers: Takers;
   captain: number | null;
   /** Cómo estaban puestos en cada dibujo que has usado (para volver a él tal cual). */
   memo?: Record<string, Slot[]>;
@@ -239,7 +332,7 @@ function placeValue0(p: Placeable, pos: Pos): number {
   if (p.positions.includes(pos)) return v + (p.positions[0] === pos ? 1.5 : 0.5);
   if ((pos === 'GK') !== (p.positions[0] === 'GK')) return v - 60;
   const s = sideOf(pos), f = familiarity(p.positions, pos);
-  let bad = (1 - f) * 34;
+  let bad = 3 + (1 - f) * 34;
   // un extremo que solo figura en una banda no se cambia a la otra
   if (s && !p.positions.some((x) => sideOf(x) === s) && p.positions.some((x) => sideOf(x) === -s)) bad += 7;
   return v - bad;
@@ -281,7 +374,7 @@ export function bestAssignment(val: number[][]): number[] {
  * Elige el mejor once para unos huecos: el reparto con más valor total, con el cansancio en cuenta.
  * Respeta a los jugadores ya fijados si `keep` es true.
  */
-export function pickLineup(slots: Slot[], squad: SquadPlayer[], keep = false, maxExt = 99, extOf?: (p: SquadPlayer) => boolean): Slot[] {
+export function pickLineup(slots: Slot[], squad: SquadPlayer[], keep = false, maxExt = 99, extOf?: (p: SquadPlayer) => boolean, prefer?: (pid: number, slot: number) => number): Slot[] {
   const out = slots.map((s) => ({ ...s, pid: keep ? s.pid : null }));
   const used = new Set(out.map((s) => s.pid).filter((x): x is number => x !== null));
   let avail = squad.filter((p) => p.available && !used.has(p.id));
@@ -297,11 +390,13 @@ export function pickLineup(slots: Slot[], squad: SquadPlayer[], keep = false, ma
   };
   // si sobran extracomunitarios se va quitando al que menos aporta y se vuelve a repartir
   for (let guard = 0; guard < 30; guard++) {
-    const a = bestAssignment(open.map((i) => avail.map((p) => val(p, slotPos(out[i]!)))));
+    const a = bestAssignment(open.map((i) => avail.map((p) => val(p, slotPos(out[i]!)) + (prefer?.(p.id, i) ?? 0))));
     const got = open.map((i, k) => ({ i, p: a[k]! >= 0 ? avail[a[k]!]! : null }));
     const ext = extOf ? got.filter((g) => g.p && extOf(g.p)) : [];
-    if (extOf && fixedExt + ext.length > maxExt && avail.some((p) => !extOf(p))) {
-      const w = ext.sort((x, y) => val(x.p!, slotPos(out[x.i]!)) - val(y.p!, slotPos(out[y.i]!)))[0];
+    // (nunca el único portero ni si no quedan once)
+    const spare = (p: SquadPlayer) => p.positions[0] !== 'GK' || avail.some((q) => q !== p && q.positions[0] === 'GK');
+    if (extOf && fixedExt + ext.length > maxExt && avail.length > open.length && avail.some((p) => !extOf(p))) {
+      const w = ext.filter((g) => spare(g.p!)).sort((x, y) => val(x.p!, slotPos(out[x.i]!)) - val(y.p!, slotPos(out[y.i]!)))[0];
       if (w) { avail = avail.filter((p) => p !== w.p); continue; }
     }
     for (const g of got) if (g.p) out[g.i] = { ...out[g.i]!, pid: g.p.id, role: keep ? out[g.i]!.role : bestRole(g.p, slotPos(out[g.i]!), out[g.i]!.role) };
@@ -351,17 +446,31 @@ export function guessFormation(slots: Slot[]): string {
 }
 
 /** Banquillo: los 9 mejores que quedan, con un portero. */
+/** Orden en el que se lee un banquillo: portero, laterales, centrales, medios, bandas y puntas. */
+export const BENCH_ORDER: Pos[] = ['GK', 'LB', 'LWB', 'CB', 'RB', 'RWB', 'CDM', 'CM', 'LM', 'RM', 'CAM', 'LW', 'RW', 'CF', 'ST'];
+const benchRank = (p: { positions: Pos[] }) => { const i = BENCH_ORDER.indexOf(p.positions[0]!); return i < 0 ? 99 : i; };
+export function sortBench(bench: number[], by: (id: number) => { positions: Pos[]; ovr: number } | undefined): number[] {
+  return bench.filter((id) => by(id)).sort((a, b) => benchRank(by(a)!) - benchRank(by(b)!) || by(b)!.ovr - by(a)!.ovr || a - b);
+}
+/** Un suplente para cada zona antes que los mejores a secas: lateral, central, dos medios, dos de banda y un punta. */
+const BENCH_NEED: Pos[][] = [['GK'], ['ST', 'CF'], ['CB'], ['CM', 'CDM'], ['LW', 'RW', 'LM', 'RM'], ['LB', 'RB', 'LWB', 'RWB'], ['CDM', 'CM', 'CAM'], ['RW', 'LW', 'RM', 'LM', 'CAM'], ['ST', 'CF', 'CAM', 'LW', 'RW']];
 export function pickBench(slots: Slot[], squad: SquadPlayer[], n = 9): number[] {
   const used = new Set(slots.map((s) => s.pid));
-  const rest = squad.filter((p) => p.available && !used.has(p.id)).sort((a, b) => b.ovr * (0.8 + 0.2 * b.condition / 100) - a.ovr * (0.8 + 0.2 * a.condition / 100));
-  const gk = rest.find((p) => p.positions[0] === 'GK');
-  const out: number[] = gk ? [gk.id] : [];
-  for (const p of rest) {
-    if (out.length >= n) break;
-    if (p.positions[0] === 'GK') continue;
-    out.push(p.id);
+  const rest = squad.filter((p) => p.available && !used.has(p.id)).sort((a, b) => b.ovr * (0.8 + 0.2 * b.condition / 100) - a.ovr * (0.8 + 0.2 * a.condition / 100) || a.id - b.id);
+  const out: SquadPlayer[] = [];
+  const add = (p?: SquadPlayer) => { if (p && out.length < n && !out.includes(p)) out.push(p); };
+  let side: Pos | null = null;
+  for (const need of BENCH_NEED) {
+    const free = rest.filter((p) => !out.includes(p));
+    // la segunda banda, si se puede, la contraria a la que ya hay
+    const main: SquadPlayer[] = free.filter((p) => need.includes(p.positions[0]!));
+    const other: SquadPlayer | undefined = side && need.includes(side) ? main.find((p) => p.positions[0]![0] !== side![0]) : undefined;
+    const p: SquadPlayer | undefined = (other && main[0] && other.ovr > main[0].ovr - 5 ? other : main[0]) ?? (need[0] === 'GK' ? undefined : free.find((x) => x.positions[0] !== 'GK' && x.positions.some((q) => need.includes(q))));
+    if (p && !side && need[0] === 'LW') side = p.positions[0]!;
+    add(p);
   }
-  return out;
+  for (const p of rest) if (p.positions[0] !== 'GK') add(p);
+  return sortBench(out.map((p) => p.id), (id) => squad.find((p) => p.id === id));
 }
 
 /** Táctica de la IA: la formación y el estilo salen de su plantilla (y del estilo de la casa). */
@@ -418,8 +527,7 @@ export function aiTactic(squad: SquadPlayer[], hint?: Partial<{ formation: strin
   }
   const bench = pickBench(filled, squad);
   const fieldIds = filled.map((s) => s.pid).filter((x): x is number => x !== null);
-  const byAttr = (k: keyof Attrs) => fieldIds.map((id) => squad.find((p) => p.id === id)!).filter((p) => p.positions[0] !== 'GK').sort((a, b) => b.attrs[k] - a.attrs[k])[0]?.id ?? null;
-  return { formation, slots: filled, bench, instr, takers: { pk: byAttr('penalties'), fk: byAttr('fk_accuracy'), ck: byAttr('crossing') }, captain: fieldIds.map((id) => squad.find((p) => p.id === id)!).sort((a, b) => b.ovr - a.ovr)[0]?.id ?? null };
+  return { formation, slots: filled, bench, instr, takers: pickTakers(fieldIds.map((id) => squad.find((p) => p.id === id)!).filter((p) => p.positions[0] !== 'GK')), captain: fieldIds.map((id) => squad.find((p) => p.id === id)!).sort((a, b) => b.ovr - a.ovr)[0]?.id ?? null };
 }
 
 /** Descripción corta del estilo (para la previa y el informe del rival). */

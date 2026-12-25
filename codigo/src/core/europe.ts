@@ -13,6 +13,7 @@ import { type FixtureRow, standings, winnerOf } from './season';
 import { ensureCoaches } from './coach';
 import { assignShirts, insertPlayer, wageBudgetFor } from './world';
 import { euroSpots, getWorld } from './worldcfg';
+import { book } from './finance';
 
 export const EURO_IDS = [10, 11, 12] as const;
 export type EuroId = (typeof EURO_IDS)[number];
@@ -178,7 +179,12 @@ export function drawLeague(ids: number[], rounds: number, country: Map<number, s
   return out;
 }
 
-const pay = (db: Db, clubs: number[], eur: number) => { if (clubs.length) db.exec(`UPDATE club SET budget = budget + ? WHERE id IN (${clubs.join(',')})`, [Math.round(eur * PRIZE)]); };
+const pay = (db: Db, clubs: number[], eur: number) => {
+  if (!clubs.length || !eur) return;
+  db.exec(`UPDATE club SET budget = budget + ? WHERE id IN (${clubs.join(',')})`, [Math.round(eur * PRIZE)]);
+  const me = db.rows<{ m: number | null }>('SELECT user_club_id AS m FROM universe LIMIT 1')[0]?.m;
+  if (me && clubs.includes(me)) book(db, 'premio', eur * PRIZE, 'Europa');
+};
 
 /** Tras cada día de partidos: siguiente ronda en cuanto se acaba la anterior. */
 export function euroProgress(db: Db, u: { season: number; seed: number; user_club_id: number | null }) {

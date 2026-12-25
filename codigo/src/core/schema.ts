@@ -4,9 +4,9 @@ import { ATTR_KEYS } from './attributes';
  * Esquema de la base de datos y migraciones numeradas.
  * Regla: nunca se edita una migración ya publicada; se añade otra al final.
  */
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '2.2.0';
 export const FORMAT_VERSION = 1;
-export const ENGINE_VERSION = '1.5';
+export const ENGINE_VERSION = '2.2.0';
 
 export interface Stmt {
   run(bind: unknown[]): void;
@@ -153,9 +153,49 @@ export const MIGRATIONS: { version: number; name: string; sql: string }[] = [
       CREATE INDEX player_loan ON player(loan_from);
     `,
   },
+  {
+    version: 4,
+    name: 'versión 2: cansancio, progresión, cantera, entrenamiento, seguimiento, precontratos y economía',
+    sql: `
+      ALTER TABLE player ADD COLUMN load REAL NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN dev REAL NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN sdev INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN train TEXT;
+      ALTER TABLE player ADD COLUMN next_club INTEGER;
+      ALTER TABLE player ADD COLUMN next_wage INTEGER;
+      ALTER TABLE player ADD COLUMN next_end INTEGER;
+      ALTER TABLE player ADD COLUMN surplus INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE player ADD COLUMN loan_opt INTEGER;
+      ALTER TABLE player ADD COLUMN persona TEXT;
+      ALTER TABLE club ADD COLUMN xi TEXT;
+      ALTER TABLE club ADD COLUMN custom INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE watch (player_id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, seen TEXT);
+      CREATE TABLE ledger (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL, note TEXT);
+      CREATE INDEX ledger_season ON ledger(season, kind);
+      CREATE TABLE devlog (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, season INTEGER NOT NULL, day INTEGER NOT NULL, ovr INTEGER NOT NULL, delta INTEGER NOT NULL, why TEXT);
+      CREATE INDEX devlog_player ON devlog(player_id, season);
+      CREATE TABLE prospect (id INTEGER PRIMARY KEY, name TEXT NOT NULL, short TEXT NOT NULL, birth_year INTEGER NOT NULL, positions TEXT NOT NULL, ovr REAL NOT NULL, pot INTEGER NOT NULL, data TEXT NOT NULL, season INTEGER NOT NULL, note TEXT);
+      CREATE TABLE decision (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, kind TEXT NOT NULL, player_id INTEGER, data TEXT, status TEXT NOT NULL DEFAULT 'pendiente');
+      CREATE TABLE award (season INTEGER NOT NULL, comp_id INTEGER NOT NULL, kind TEXT NOT NULL, player_id INTEGER, club_id INTEGER, value REAL, PRIMARY KEY (season, comp_id, kind));
+    `,
+  },
+  {
+    version: 5,
+    name: 'versión 2.1: intensidad por jugador, estilos que se aprenden, negociaciones y torneos de fútbol 7',
+    sql: `
+      ALTER TABLE player ADD COLUMN intensity INTEGER;
+      ALTER TABLE player ADD COLUMN sprog TEXT;
+      ALTER TABLE player ADD COLUMN nosell INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE prospect ADD COLUMN f7 TEXT;
+      ALTER TABLE offer ADD COLUMN cap INTEGER;
+      ALTER TABLE offer ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE nego (kind TEXT NOT NULL, player_id INTEGER NOT NULL, season INTEGER NOT NULL, day INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (kind, player_id));
+      CREATE TABLE f7 (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, data TEXT NOT NULL);
+    `,
+  },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
-export const TABLES = ['universe', 'competition', 'club', 'player', 'fixture', 'pmatch', 'news', 'transfer', 'history', 'coach', 'pseason'];
+export const TABLES = ['universe', 'competition', 'club', 'player', 'fixture', 'pmatch', 'news', 'transfer', 'history', 'coach', 'pseason', 'prospect', 'ledger', 'devlog'];
 
 export function schemaVersion(db: Db): number {
   const t = db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'");

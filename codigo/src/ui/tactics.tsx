@@ -7,10 +7,14 @@ import { call } from '../db/client';
 import { zonePos } from '../core/attributes';
 import {
   DEFAULT_INSTR, FORMATION_NAMES, type Instructions, type SquadPlayer, type Tactic, bestRole, changeFormation, guessFormation, pickBench, pickLineup, roleRating, rolesFor, slotPos, styleText,
+  PLANS, type PlanKey, TAKERS, TAKER_NAME, takerRating,
 } from '../core/tactics';
 import { Loading, Toast, Tabs, notifyChange, posEs, useData, Ovr } from './kit';
 import { type BP, LineupBoard, type Pick, RolePicker, swapPids } from './pitch';
 import type { Kit } from '../core/clubs';
+import { CoachPlan } from './career';
+import { FitBox, type RivalView } from './fitbox';
+import { PlanChips, ShapePicker } from './shapes';
 import { cupoOf } from '../core/names';
 
 type TPlayer = SquadPlayer & { name: string; shirt: number | null; morale: number; form: number; injury: number; ban: number; age: number; height: number };
@@ -21,6 +25,7 @@ interface Screen {
   players: TPlayer[];
   kit: Kit;
   extLimit: number | null;
+  rival: RivalView | null;
 }
 
 export function TacticsScreen({ openPlayer }: { openPlayer: (id: number) => void }) {
@@ -34,6 +39,7 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   const [sel, setSel] = useState<Pick | null>(null);
   const [tab, setTab] = useState<'once' | 'ataque' | 'defensa' | 'balon'>('once');
   const [msg, setMsg] = useState<string | null>(null);
+  const [plan, setPlan] = useState(false);
   const players = initial.players;
   const byId = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
   const first = useRef(true);
@@ -96,11 +102,12 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   const suggestAll = async () => {
     const s = await call<Tactic>('suggestTactic', {});
     setT(s);
-    setMsg('Tu entrenador propone formación, once y estilo según la plantilla.');
+    setMsg('El once tipo del equipo, con su dibujo y su estilo.');
     setSel(null);
   };
   const setInstr = (o: Partial<Instructions>) => setT({ ...t, instr: { ...t.instr, ...o } });
 
+  const planNow = (Object.keys(PLANS) as Exclude<PlanKey, 'mio'>[]).find((k) => Object.entries(PLANS[k].instr).every(([a, b]) => (t.instr[a as keyof Instructions] ?? 'base') === b)) ?? null;
   const bp = useMemo(() => new Map<number, BP>(players.map((p) => [p.id, { ...p, tag: p.injury > 0 ? '🚑' : p.ban > 0 ? '⛔' : undefined }])), [players]);
   const rest = players.filter((p) => !used.has(p.id) && !t.bench.includes(p.id)).sort((x, y) => Number(y.available) - Number(x.available) || y.ovr - x.ovr).map((p) => p.id);
   const bench = t.bench.filter((id) => byId.has(id) && !used.has(id));
@@ -122,7 +129,11 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
           ))}
         </div>
       </div>
+      <button className="planbtn" onClick={() => setPlan(true)}>Plan del entrenador<small>Lo ajusta todo contra tu próximo rival</small></button>
+      {plan && <CoachPlan onClose={() => setPlan(false)} onApply={(n) => { setT({ ...n, memo: t.memo }); setSel(null); setMsg('Plan aplicado. Retoca lo que quieras.'); }} />}
+      {(tab === 'ataque' || tab === 'defensa') && <><h3>Planes rápidos</h3><PlanChips now={planNow} onPick={(k) => { if (k !== 'mio') { setInstr(PLANS[k].instr); setMsg(`${PLANS[k].name}: ${PLANS[k].what}`); } }} /></>}
       <Tabs value={tab} onChange={setTab} small options={[['once', 'Once'], ['ataque', 'Ataque'], ['defensa', 'Defensa'], ['balon', 'Balón parado']]} />
+      {initial.rival && tab !== 'balon' && <FitBox t={t} squad={players} rival={initial.rival} />}
       {initial.changes.length > 0 && tab === 'once' && <p className="small warn">{initial.changes.join('; ')}.</p>}
       {tab === 'once' && (
         <>
@@ -130,7 +141,7 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
             <span>Media <Ovr v={teamRating} /></span>
             {maxExt ? <span className={ext > maxExt ? 'bad' : 'muted'}>Extracom. {ext}/{maxExt}</span> : null}
             <button className="sec small-btn" onClick={suggest}>Mejor once</button>
-            <button className="sec small-btn" onClick={suggestAll}>Propuesta completa</button>
+            <button className="sec small-btn" onClick={suggestAll}>Once habitual</button>
           </div>
           <LineupBoard
             slots={t.slots} players={bp} bench={bench} rest={rest} kit={initial.kit} sel={sel} setSel={setSel}
@@ -178,12 +189,13 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
             <div className="seg five">{MENTAL.map((l, i) => <button key={l} className={t.instr.mentality === i + 1 ? 'on' : ''} onClick={() => setInstr({ mentality: i + 1 })}>{l}</button>)}</div>
             <div className="small muted">Cuántos jugadores se suman al ataque y lo alto que juega el bloque.</div>
           </div>
+          <ShapePicker kind="att" slots={t.slots} I={t.instr} onPick={setInstr} />
           <Slider label="Estilo de pase" v={t.instr.passing} lo="Toque corto" hi="Directo" onChange={(v) => setInstr({ passing: v })} help="Corto: más posesión y menos riesgo. Directo: busca rápido a los de arriba." />
           <Slider label="Ritmo" v={t.instr.tempo} lo="Pausado" hi="Rápido" onChange={(v) => setInstr({ tempo: v })} help="Lo rápido que se decide con el balón." />
           <Slider label="Amplitud" v={t.instr.width} lo="Estrecho" hi="Ancho" onChange={(v) => setInstr({ width: v })} help="Ancho abre el campo para extremos y laterales." />
           <Slider label="Centros" v={t.instr.crosses} lo="Pocos" hi="Muchos" onChange={(v) => setInstr({ crosses: v })} help="Útil con un ariete bueno de cabeza." />
           <Slider label="Tiros lejanos" v={t.instr.longShots} lo="Menos" hi="Más" onChange={(v) => setInstr({ longShots: v })} />
-          <Slider label="Regate" v={t.instr.dribble} lo="Menos" hi="Más" onChange={(v) => setInstr({ dribble: v })} help="Libertad para encarar." />
+          <Slider label="Regate" v={t.instr.dribble} lo="Menos" hi="Más" onChange={(v) => setInstr({ dribble: v })} help="Libertad para encarar: más bicicletas, recortes y caños, y más pérdidas." />
           <div className="row">
             <span>Jugar por</span>
             <Tabs value={t.instr.focus} small onChange={(v) => setInstr({ focus: v })} options={[['mix', 'Mixto'], ['left', 'Izquierda'], ['center', 'Centro'], ['right', 'Derecha']]} />
@@ -193,6 +205,7 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
       )}
       {tab === 'defensa' && (
         <section>
+          <ShapePicker kind="def" slots={t.slots} I={t.instr} onPick={setInstr} />
           <Slider label="Línea defensiva" v={t.instr.line} lo="Hundida" hi="Adelantada" onChange={(v) => setInstr({ line: v })} help="Adelantada achica espacios pero deja la espalda; necesitas centrales rápidos." />
           <Slider label="Presión" v={t.instr.press} lo="Bloque bajo" hi="Presión alta" onChange={(v) => setInstr({ press: v })} help="Cuánto y dónde presionas. La alta cansa más." />
           <Slider label="Compactación" v={t.instr.compact} lo="Abierto" hi="Muy junto" onChange={(v) => setInstr({ compact: v })} help="Junto cierra el centro y deja las bandas." />
@@ -201,22 +214,26 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
             <Tabs value={t.instr.tackling} small onChange={(v) => setInstr({ tackling: v })} options={[['suave', 'Suaves'], ['normal', 'Normales'], ['duro', 'Duras']]} />
           </div>
           <label className="row"><input type="checkbox" checked={t.instr.offside} onChange={(e) => setInstr({ offside: e.target.checked })} /> Tirar el fuera de juego</label>
+          <label className="row"><input type="checkbox" checked={t.instr.manMark !== 'no'} onChange={(e) => setInstr({ manMark: e.target.checked ? 'auto' : 'no' })} /> Marcar al hombre a su estrella si hace falta (lo decide tu entrenador)</label>
+          <label className="row"><input type="checkbox" checked={t.instr.double !== 'no'} onChange={(e) => setInstr({ double: e.target.checked ? 'auto' : 'no' })} /> Dos contra uno a quien se vaya siempre de su par (también lo decide él)</label>
           <label className="row"><input type="checkbox" checked={t.instr.timeWasting} onChange={(e) => setInstr({ timeWasting: e.target.checked })} /> Perder tiempo si ganamos</label>
           <button className="sec small-btn" onClick={() => setT({ ...t, instr: { ...DEFAULT_INSTR } })}>Restablecer instrucciones</button>
         </section>
       )}
       {tab === 'balon' && (
         <section>
-          {(['pk', 'fk', 'ck'] as const).map((k) => (
-            <div key={k} className="row">
-              <span style={{ minWidth: '7em' }}>{{ pk: 'Penaltis', fk: 'Faltas', ck: 'Córners' }[k]}</span>
-              <select value={t.takers[k] ?? ''} onChange={(e) => setT({ ...t, takers: { ...t.takers, [k]: Number(e.target.value) } })}>
-                {t.slots.filter((s) => s.pid).map((s) => byId.get(s.pid!)!).filter(Boolean).sort((a, b) => (k === 'pk' ? b.attrs.penalties - a.attrs.penalties : k === 'fk' ? b.attrs.fk_accuracy - a.attrs.fk_accuracy : b.attrs.crossing - a.attrs.crossing)).map((p) => (
-                  <option key={p.id} value={p.id}>{p.short} ({k === 'pk' ? p.attrs.penalties : k === 'fk' ? p.attrs.fk_accuracy : p.attrs.crossing})</option>
-                ))}
-              </select>
-            </div>
-          ))}
+          <p className="muted small">El número ya cuenta el efecto y la pierna: desde cada lado gana quien cierra la rosca hacia la portería (diestro desde la izquierda, zurdo desde la derecha).</p>
+          {TAKERS.map((k) => {
+            const on = t.slots.filter((s) => s.pid).map((s) => byId.get(s.pid!)!).filter((p) => p && p.positions[0] !== 'GK').sort((a, b) => takerRating(b, k) - takerRating(a, k));
+            return (
+              <div key={k} className="taker">
+                <span>{TAKER_NAME[k]}</span>
+                <select aria-label={TAKER_NAME[k]} value={t.takers[k] ?? t.takers[k === 'fkR' ? 'fk' : k === 'ckR' ? 'ck' : k] ?? ''} onChange={(e) => setT({ ...t, takers: { ...t.takers, [k]: Number(e.target.value) } })}>
+                  {on.map((p) => <option key={p.id} value={p.id}>{p.short} · {Math.round(takerRating(p, k))}{k === 'pk' ? '' : p.foot === 'I' ? ' · zurdo' : ' · diestro'}</option>)}
+                </select>
+              </div>
+            );
+          })}
           <div className="row">
             <span style={{ minWidth: '7em' }}>Capitán</span>
             <select value={t.captain ?? ''} onChange={(e) => setT({ ...t, captain: Number(e.target.value) })}>

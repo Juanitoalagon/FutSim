@@ -6,9 +6,10 @@
  */
 import { type Attrs, type Foot, POS_ES, type Pos } from './attributes';
 import { Rng } from './rng';
-import { ROLE, type Instructions, type RoleDef, type Slot, type Tactic, bestAssignment, bestRole, guessFormation, knowsPos, placeValue, slotPos } from './tactics';
+import { FORMATION_NAMES, PLANS, type PlanKey, emptySlots, phaseSlots, ROLE, type Instructions, type RoleDef, type Slot, type Tactic, bestAssignment, bestRole, guessFormation, knowsPos, placeValue, slotPos } from './tactics';
 import type { Kit } from './clubs';
-import { keeper, setPiece, think } from './brain';
+import { BRAIN, keeper, pickHelp, pickMan, setPiece, think } from './brain';
+import { type Prof, fitFor, profile } from './fit';
 
 export const PITCH_L = 105;
 export const PITCH_W = 68;
@@ -16,18 +17,23 @@ const GOAL_HALF = 3.66;
 export const DT = 0.2;
 const HALF_SECONDS = 45 * 60;
 /** Lo que suma de media en 90 minutos un jugador normal de cada puesto: así un 6,8 vale lo mismo de central que de extremo. */
-const EXPECTED: Record<string, number> = { GK: 0.62, CB: 0.78, LB: 1.03, RB: 0.9, LWB: 0.75, RWB: 0.8, CDM: 1.3, CM: 1.14, CAM: 1.6, LM: 0.55, RM: 0.52, LW: 0.78, RW: 0.72, ST: 0.78, CF: 0.78 };
-export let XG_SCALE = 1.9;
+const EXPECTED: Record<string, number> = { GK: 0.8, CB: 0.74, LB: 0.9, RB: 0.83, LWB: 0.74, RWB: 0.85, CDM: 1.18, CM: 1.2, CAM: 1.77, LM: 0.74, RM: 0.73, LW: 0.86, RW: 0.97, ST: 1.04, CF: 1.04 };
+export let XG_SCALE = 1.4;
 export let HOME_BOOST = 1.035;
+/** Peso del encaje táctico (por punto). */
+export let FIT_K = 0.012;
+export function setFitK(v: number) {
+  FIT_K = v;
+}
 /** Mandos del partido (se afinan con `scripts/ia.ts` y `scripts/realcalib.ts`). */
 export const TUNE = {
   /** Entradas por segundo de quien está encima, probabilidad base de ganarlas y de que sean falta. */
-  tackle: 0.5, win: 0.56, foul: 0.84,
+  tackle: 0.5, win: 0.6, foul: 0.68,
   /** Peso de los cortes al valorar un pase, imprecisión, controles malos, ganas de tirar y de centrar. */
-  cut: 0.9, err: 1.45, touch: 1.3, carry: 0.5, tight: 0.3, pause: 1.5, lose: 0.024, noise: 0.009, lob: 0.8, share: 1.2, star: 0.2, shoot: 1.25, cross: 1,
+  cut: 1.1, err: 1.52, touch: 1.3, carry: 0.5, tight: 0.3, pause: 1.5, lose: 0.024, noise: 0.009, lob: 0.4, setup: 0.6, wall: 0.35, back: 0.006, trick: 0.5, take: 0.003, share: 2.7, star: 0.65, shoot: 1.02, cross: 1,
 };
 /** Ajustes de cómo se mueven (ver `scripts/movimiento.ts`). */
-export const MOVE = { tau: 0.9, tauNear: 0.35, lo: 0.7, hi: 2.2, gain: 0.36, gainNear: 0.9, acc: 3, fade: 0.45, near: true };
+export const MOVE = { tau: 1.3, tauNear: 0.4, lo: 0.9, hi: 2.8, gain: 0.34, gainNear: 0.9, acc: 3, fade: 0.45, near: true };
 export let DAY_FORM = 0.02;
 export function setHomeBoost(v: number) {
   HOME_BOOST = v;
@@ -40,13 +46,13 @@ export let ATTR_COMPRESS = 0.38;
 export type Calibration = 'ficticio' | 'real';
 export function setCalibration(c: Calibration) {
   if (c === 'real') {
-    XG_SCALE = 1.75;
+    XG_SCALE = 1.25;
     ATTR_COMPRESS = 0.21;
     DAY_FORM = 0.05;
   } else {
     DAY_FORM = 0.02;
     ATTR_COMPRESS = 0.38;
-    XG_SCALE = 1.9;
+    XG_SCALE = 1.4;
   }
 }
 export function setDayForm(v: number) {
@@ -70,6 +76,8 @@ export interface MPlayerIn {
   weak_foot: number;
   height: number;
   condition: number;
+  /** Cansancio acumulado (0-100): más riesgo de lesión y se funde antes. */
+  load?: number;
   ovr: number;
   face?: number;
   nat?: string;
@@ -77,9 +85,16 @@ export interface MPlayerIn {
   form?: number;
   skin?: number;
   hair?: number;
+  /** Filigranas (1-5): qué regates se atreve a hacer. */
+  skill?: number;
   /** PlayStyles (EA) del jugador; los «+» van con el sufijo '+'. */
   styles?: string[];
 }
+
+/** Con mucha carga encima, más lesiones: a 60 de cansancio, el doble y pico. */
+/** Tras irse de uno: lo que tarda en levantar la cabeza (cerca del área, antes: es el momento de tirar o darla). */
+const dribbleOut = (ax: number) => (ax > 84 ? 0.35 : 0.6);
+const tiredRisk = (p: { info: MPlayerIn }) => 0.75 + ((p.info.load ?? 0) / 48) ** 2;
 
 /** Bonificaciones (en puntos de atributo) que dan los PlayStyles en el motor. */
 export interface StyleBonus { aerial: number; header: number; cross: number; shot: number; pass: number; dribble: number; tackle: number; claim: number; setpiece: number; stamina: number }
@@ -120,6 +135,8 @@ export interface MTeamIn {
   ai: boolean;
   /** Calidad táctica del entrenador (0-100): lo bien que lee el partido. */
   coach?: number;
+  /** Cómo llega de verdad el equipo esta temporada: [ataque, defensa], en tanto por uno. */
+  tilt?: [number, number];
 }
 
 export interface PStats {
@@ -176,6 +193,8 @@ export interface RP {
   mk: number;
   ox: number;
   oy: number;
+  /** Es de los que se ofrecen al que lleva el balón. */
+  near: boolean;
   rest: number;
   team: 0 | 1;
   info: MPlayerIn;
@@ -197,6 +216,22 @@ export interface RP {
   run: number;
   runX: number;
   runY: number;
+  /** Tipo de desmarque (0 a la espalda, 1 amago y ruptura, 2 pared, 3 dobla) y hacia dónde fue el último, para variar. */
+  runK: number;
+  runD: number;
+  /** Movimiento de apoyo: lo que queda, adónde y cuál. */
+  mv: number;
+  mvX: number;
+  mvY: number;
+  mvK: string;
+  /** Arrancada tras irse de uno: acelera más un instante. */
+  burst: number;
+  /** Último regate que hizo (para no repetirse) y desde cuándo puede volver a encarar. */
+  lastTrick: TrickKey | '';
+  dare: number;
+  /** Veces que se ha ido de alguien hace poco (se va olvidando) y de quién fue la última. */
+  hot: number;
+  foe: number;
   yellow: number;
   sentOff: boolean;
   injured: boolean;
@@ -224,9 +259,26 @@ export interface RP {
   R: RoleDef;
 }
 
+/* ---------------- regates ---------------- */
+export type TrickKey = 'amago' | 'recorte' | 'bicicleta' | 'ritmo' | 'cano' | 'ruleta' | 'autopase';
+/** `T`, lo que dura la finta; `ang`, por dónde sale; `min`, filigranas que hacen falta; `mod`, lo difícil que es; `out`, cuánto deja sentado al defensa. */
+export const TRICKS: Record<TrickKey, { name: string; T: number; ang: number; min: number; mod: number; out: number; fast?: boolean }> = {
+  amago: { name: 'Amago', T: 0.6, ang: 48, min: 1, mod: 0, out: 0.8 },
+  recorte: { name: 'Recorte', T: 0.4, ang: 62, min: 1, mod: 0, out: 0.7 },
+  bicicleta: { name: 'Bicicleta', T: 0.8, ang: 34, min: 3, mod: 0.02, out: 0.75 },
+  ritmo: { name: 'Arrancada', T: 0.6, ang: 20, min: 1, mod: 0, out: 0.55, fast: true },
+  cano: { name: '¡Caño!', T: 0.4, ang: 10, min: 2, mod: -0.12, out: 1.2 },
+  ruleta: { name: 'Ruleta', T: 0.6, ang: 42, min: 4, mod: 0, out: 0.8 },
+  autopase: { name: 'Autopase', T: 0.2, ang: 14, min: 1, mod: -0.02, out: 0.5, fast: true },
+};
+/** Regate en marcha: primero la finta (`go` falso) y, si pica, la salida por el otro lado. */
+interface Trick { by: number; to: number; k: TrickKey; t: number; side: number; go: boolean; gx: number; gy: number }
+
+export interface Double { help: number; par: number; to: number }
+
 export type EvKind =
   | 'goal' | 'shot_saved' | 'shot_wide' | 'shot_blocked' | 'post' | 'corner' | 'foul' | 'yellow' | 'red' | 'sub' | 'offside'
-  | 'injury' | 'half' | 'full' | 'kickoff' | 'penalty' | 'pen_miss' | 'chance' | 'freekick' | 'tactic' | 'save_big' | 'info';
+  | 'injury' | 'half' | 'full' | 'kickoff' | 'penalty' | 'pen_miss' | 'chance' | 'freekick' | 'tactic' | 'save_big' | 'info' | 'skill';
 export interface MatchEvent {
   t: number;
   min: string;
@@ -259,6 +311,10 @@ interface Flight {
   /** Altura de salida y de llegada. */
   sz: number;
   ez: number;
+  /** Efecto: metros que se separa de la recta a mitad de camino (+ rosca de derecha, − de izquierda). */
+  curl?: number;
+  /** Cómo le ha pegado, para contarlo. */
+  how?: string;
   /** Rozamiento: 0 = velocidad constante; más = sale fuerte y llega frenado. */
   k: number;
   /** Quien disputa el balón por arriba con el receptor. */
@@ -329,10 +385,12 @@ export interface Intervention {
   instr?: Partial<Instructions>;
   /** Cómo quedan todos después del cambio (puestos con su jugador). */
   slots?: Slot[];
+  /** Plan rápido que se pone (para saber cuál está puesto). */
+  plan?: PlanKey;
 }
 
 /** Cuánto se nota la velocidad punta: con el juego resuelto a carreras, poco ya es mucho. */
-const SPEED = 0.36;
+const SPEED = 0.31;
 function compress(a: Attrs): Attrs {
   const o = { ...a };
   for (const k in o) o[k as keyof Attrs] = 70 + (a[k as keyof Attrs] - 70) * ATTR_COMPRESS;
@@ -385,7 +443,8 @@ export function worth(ax: number, ay: number): number {
 const room = (d: number) => TUNE.tight + (1 - TUNE.tight) * clamp(d / 5.5, 0, 1);
 const passSpeed = (L: number, long: boolean) => (long ? 18 + L * 0.08 : 12.5 + L * 0.2);
 /** Desviación de un pase por metro recorrido. */
-const passSigma = (skill: number, pressure: number, long: boolean) => TUNE.err * (0.01 + clamp(1 - skill / 100, 0, 0.6) * 0.085) * (1 + pressure * 0.7) * (long ? 1.35 : 1);
+/** `direct`: jugar muy directo se paga en precisión; en corto se afina. */
+const passSigma = (skill: number, pressure: number, long: boolean, direct = 0.5) => (1 + (direct - 0.5) * 0.5) * TUNE.err * (0.01 + clamp(1 - skill / 100, 0, 0.6) * 0.085) * (1 + pressure * 0.7) * (long ? 1.35 : 1);
 
 /** Probabilidad de gol de un tiro (sin contar la calidad del tirador ni del portero). */
 export function baseXg(ax: number, ay: number, header = false): number {
@@ -398,9 +457,15 @@ export function baseXg(ax: number, ay: number, header = false): number {
 }
 
 /** Posición del balón en un vuelo (u: 0 a 1). La usa también la vista para dibujar entre pasos. */
-export function flightAt(f: { sx: number; sy: number; sz: number; ex: number; ey: number; ez: number; peak: number; k: number }, u: number): [number, number, number] {
-  const w = u + f.k * u * (1 - u);
-  return [f.sx + (f.ex - f.sx) * w, f.sy + (f.ey - f.sy) * w, Math.max(0, f.sz + (f.ez - f.sz) * u + f.peak * 4 * u * (1 - u))];
+/** Lo que se desvía de la recta un balón con efecto: sale abierto y vuelve. */
+export function bend(f: { sx: number; sy: number; ex: number; ey: number; curl?: number }, w: number): [number, number] {
+  if (!f.curl) return [0, 0];
+  const dx = f.ex - f.sx, dy = f.ey - f.sy, k = (f.curl * 4 * w * (1 - w)) / (Math.hypot(dx, dy) || 1);
+  return [-dy * k, dx * k];
+}
+export function flightAt(f: { sx: number; sy: number; sz: number; ex: number; ey: number; ez: number; peak: number; k: number; curl?: number }, u: number): [number, number, number] {
+  const w = u + f.k * u * (1 - u), [cx, cy] = bend(f, w);
+  return [f.sx + (f.ex - f.sx) * w + cx, f.sy + (f.ey - f.sy) * w + cy, Math.max(0, f.sz + (f.ez - f.sz) * u + f.peak * 4 * u * (1 - u))];
 }
 
 export class Match {
@@ -498,6 +563,7 @@ export class Match {
     this.possTeam = this.rng.chance(0.5) ? 0 : 1;
     this.kickoffTeam = this.possTeam;
     this.placeForKickoff(this.possTeam);
+    this.refit();
     this.event('kickoff', -1, 'Empieza el partido');
   }
 
@@ -520,14 +586,14 @@ export class Match {
   private addPlayer(team: 0 | 1, info: MPlayerIn, on: boolean): RP {
     const p: RP = {
       i: this.P.length, ci: 0.5, cc: 0.5, gx: -1, gy: -1, ch: false, idle: true, team, info, a: info.attrs, x: PITCH_L / 2, y: PITCH_W / 2, vx: 0, vy: 0, tx: 0, ty: 0, fx: team === 0 ? 1 : -1, fy: 0,
-      on, slot: -1, pos: info.positions[0] ?? 'CM', role: 'cm', energy: clamp(info.condition, 40, 100), stun: 0, run: 0, runX: 0, runY: 0,
+      on, slot: -1, pos: info.positions[0] ?? 'CM', role: 'cm', energy: clamp(info.condition, 40, 100), stun: 0, run: 0, runX: 0, runY: 0, runK: 0, runD: 99, mv: 0, mvX: 0, mvY: 0, mvK: '', burst: 0, lastTrick: '', dare: 0, hot: 0, foe: -1,
       yellow: 0, sentOff: false, injured: false, usedSub: false, anim: null, animT: 0, st: newStats(), enterT: on ? 0 : -1, exitT: null,
       vmax: 7,
-      urg: 0.5, shape: true, job: '', mk: -1, ox: 0, oy: 0, rest: 0,
+      urg: 0.5, shape: true, job: '', mk: -1, ox: 0, oy: 0, rest: 0, near: false,
       c: compress(info.attrs), mt: 1, mp: 1, mood: moodOf(info),
       vk: 5.2 + ((70 + (info.attrs.sprint_speed - 70) * SPEED) / 99) * 3.8,
       ak: 3 + ((70 + (info.attrs.acceleration - 70) * SPEED * 1.2) / 99) * 4.5,
-      ek: (1.55 - info.attrs.stamina / 100) * 1.15,
+      ek: (1.55 - info.attrs.stamina / 100) * 1.15 * (1 + Math.max(0, (info.load ?? 0) - 25) * 0.004),
       rk: '', R: ROLE.cm!,
       sb: styleBonus(info.styles),
       air: (info.height - 183) * 1.4 + (info.attrs.heading - 70) * 0.8 + (info.attrs.jumping - 70) * 0.3 + (info.attrs.strength - 70) * 0.2,
@@ -573,7 +639,7 @@ export class Match {
    */
   private tune(p: RP) {
     const e = p.energy / 100;
-    const k = (p.injured ? 0.8 : 1) * (p.team === 0 && !this.neutral ? HOME_BOOST : 1) * this.dayForm[p.team] * p.mood;
+    const k = (p.injured ? 0.8 : 1) * (p.team === 0 && !this.neutral ? HOME_BOOST : 1) * this.dayForm[p.team] * p.mood * (1 + this.edge[p.team][this.possTeam === p.team ? 0 : 1]);
     p.mp = (0.72 + 0.28 * e) * k;
     p.mt = (0.9 + 0.1 * e) * k;
   }
@@ -590,6 +656,17 @@ export class Match {
   private lastDuelMargin = 0;
   private celebrating = -1;
   private dayForm: [number, number] = [1, 1];
+  /** Lo que da o quita el encaje de las dos tácticas: [ataque, defensa] de cada equipo, en tanto por uno. */
+  edge: [[number, number], [number, number]] = [[0, 0], [0, 0]];
+  /** Cómo encaja lo que hace cada uno contra lo que hace el otro. Se rehace cada minuto: cambios, expulsados, órdenes… */
+  private refit() {
+    const pr = ([0, 1] as const).map((tm) => profile(this.tactic[tm], this.onPitch[tm].map((i) => this.P[i]!.info))) as [Prof, Prof];
+    for (const tm of [0, 1] as const) {
+      const f = fitFor(pr[tm], pr[(1 - tm) as 0 | 1]);
+      const k = this.teams[tm].tilt ?? [0, 0];
+      this.edge[tm] = [clamp(f.att, -6, 6) * FIT_K + k[0], clamp(f.def, -6, 6) * FIT_K + k[1]];
+    }
+  }
 
   /* ---------------- colocación ---------------- */
   private placeForKickoff(team: 0 | 1) {
@@ -672,6 +749,9 @@ export class Match {
     }
     if (this.t >= this.nextAi) {
       this.nextAi = this.t + 60;
+      this.refit();
+      this.cool();
+      for (const tm of [0, 1] as const) { const w = this.man[tm]; if (Math.floor(this.t / 60) % 6 === 0 || (w && (!this.P[w.by]!.on || !this.P[w.to]!.on))) this.remark(tm); }
       // mira el banquillo cada tres minutos (o si hay un lesionado)
       for (const tm of [0, 1] as const) if (this.teams[tm].ai && ((Math.floor(this.t / 60) + tm) % 3 === 0 || this.onPitch[tm].some((i) => this.P[i]!.injured))) this.aiDue[tm] = this.aiDue[tm] || this.t;
       if (Math.floor(this.t / 60) % 5 === 0) this.xgFlow.push([Math.round(this.t / 60), this.stats[0].xg, this.stats[1].xg]);
@@ -682,6 +762,12 @@ export class Match {
       if (this.teams[tm].ai && !this.finished) this.aiManage(tm);
     }
     this.checkClock();
+  }
+  /** El entrenador repasa si hay que poner (o quitar) una marca al hombre. */
+  private remark(tm: 0 | 1) {
+    const old = this.man[tm], w = pickMan(this, tm);
+    this.man[tm] = w;
+    if (w && (!old || old.to !== w.to || old.by !== w.by)) this.event('tactic', tm, `${this.P[w.by]!.info.short}, al hombre con ${this.P[w.to]!.info.short}`, { pid: this.P[w.by]!.info.id, pid2: this.P[w.to]!.info.id });
   }
   /** Desde cuándo quiere tocar algo el entrenador de cada equipo (0: nada). */
   private aiDue: [number, number] = [0, 0];
@@ -780,6 +866,7 @@ export class Match {
       this.possSince = this.t;
       this.lastPasser = -1;
       this.lastPasser2 = -1;
+      this.startBreak(p);
     }
     this.owner = p.i;
     this.ownSince = this.t;
@@ -789,15 +876,160 @@ export class Match {
     p.run = 0;
     const I = this.tactic[p.team].instr;
     const ax = this.ax(p.team, p.x), nd = this.nearestOpp((1 - p.team) as 0 | 1, p.x, p.y, true);
-    this.decideIn = TUNE.pause * (nd > 7 ? 1.7 : nd > 4 ? 1.2 : 0.8) * (0.75 + this.rng.next()) * (1.3 - I.tempo / 170) * (p.pos === 'GK' ? 2.6 : 1) * (ax > 78 ? 0.75 : 1);
+    this.decideIn = TUNE.pause * (nd > 7 ? 1.7 : nd > 4 ? 1.2 : 0.8) * (0.75 + this.rng.next()) * (1.2 - I.tempo / 250) * (p.pos === 'GK' ? 2.6 : 1) * (ax > 78 ? 0.75 : 1) * (this.brk[p.team] > this.t ? 0.6 : 1);
+    // el de la pared ya está corriendo: hay que devolvérsela pronto
+    if (this.lastPasser >= 0 && this.lastPasser !== p.i && this.P[this.lastPasser]!.run > 0) this.decideIn = Math.min(this.decideIn, 0.3);
+  }
+
+  /** Regate en marcha y último gesto que se enseña en el campo. */
+  trick: Trick | null = null;
+  flash: { pid: number; text: string; n: number } | null = null;
+  /** Quién ha soltado el balón y sigue corriendo a por la devolución. */
+  private wall = -1;
+  /** Paredes que han salido, por equipo. */
+  walls: [number, number] = [0, 0];
+
+  /** ¿Le están haciendo un dos contra uno ahora mismo? */
+  private doubled(p: RP) {
+    const w = this.two[(1 - p.team) as 0 | 1];
+    if (!w || w.to !== p.i) return false;
+    const h = this.P[w.help]!;
+    return h.on && hyp(h.x - p.x, h.y - p.y) < 5;
+  }
+
+  /** Encara a su par: elige un regate de los suyos, según dónde está, el hueco que hay y quién tiene delante. */
+  private startTrick(p: RP, d: RP) {
+    const team = p.team, opp = (1 - team) as 0 | 1, ax = this.ax(team, p.x), ay = this.ay(team, p.y), sk = p.info.skill ?? 2;
+    const wide = Math.abs(ay - PITCH_W / 2) > 17, base = Math.atan2((PITCH_W / 2 - ay) * clamp((ax - 55) / 45, 0.05, 1), PITCH_L - ax + 2);
+    // sitio que hay por cada lado una vez superado
+    const gap = (a: number, l: number) => {
+      const x = ax + Math.cos(a) * l, y = ay + Math.sin(a) * l;
+      if (y < 0.8 || y > PITCH_W - 0.8 || x > PITCH_L - 0.8) return -1;
+      let m = 8;
+      for (const i of this.onPitch[opp]) { const q = this.P[i]!; if (q !== d && q.pos !== 'GK') m = Math.min(m, hyp(this.ax(team, q.x) - x, this.ay(team, q.y) - y)); }
+      return m;
+    };
+    const dg = hyp(PITCH_L - ax, ay - PITCH_W / 2), dv = hyp(d.vx, d.vy), pace = (p.a.acceleration * 0.6 + p.a.sprint_speed * 0.4) - (d.a.acceleration * 0.5 + d.a.sprint_speed * 0.5);
+    let k: TrickKey = 'recorte', side = 1, bv = -9;
+    for (const key of Object.keys(TRICKS) as TrickKey[]) {
+      const T = TRICKS[key];
+      if (sk < T.min) continue;
+      const rad = (T.ang * Math.PI) / 180, l = T.fast ? 7 : 4.5, a = gap(base + rad, l), b = gap(base - rad, l), g = Math.max(a, b);
+      if (g < 1.6) continue;
+      let v = Math.min(g, 6) * 0.13 + this.rng.next() * 1.1 - (p.lastTrick === key ? 0.55 : 0);
+      if (key === 'amago') v += dg < 24 ? 0.9 : -2;
+      if (key === 'recorte') v += (wide ? 0.25 : 0.1) + (dv > 3 ? 0.3 : 0);
+      if (key === 'bicicleta') v += (wide ? 0.25 : 0.05) + (sk - 3) * 0.12;
+      if (key === 'ritmo') v += clamp(pace / 22, -0.5, 0.5) + (g > 5 ? 0.15 : -0.3);
+      if (key === 'autopase') v += clamp(pace / 16, -0.7, 0.6) + (g > 6.5 && PITCH_L - ax > 14 ? 0.15 : -0.8);
+      if (key === 'cano') v += (dv < 2 ? 0.35 : -0.3) + (sk - 3) * 0.12;
+      if (key === 'ruleta') v += (sk - 4) * 0.2 + (dv > 2 ? 0.25 : -0.1);
+      if (v > bv) { bv = v; k = key; side = a > b ? 1 : -1; }
+    }
+    const a = base + side * ((TRICKS[k].ang * Math.PI) / 180), dir = this.dir(team);
+    this.trick = { by: p.i, to: d.i, k, t: TRICKS[k].T, side, go: false, gx: Math.cos(a) * dir, gy: Math.sin(a) * dir };
+    this.hold = false;
+    p.lastTrick = k;
+    p.dare = this.t + 2.2;
+    this.carryDir(p);
+  }
+  /** Se resuelve la finta: el defensa pica (y se queda atrás), la roba, hace falta o aguanta de pie. */
+  private endTrick(p: RP, d: RP, tr: Trick) {
+    const T = TRICKS[tr.k], c = p.c, e = d.c, m = p.mt, f = p.mp;
+    const A = tr.k === 'amago' ? (c.finishing * 0.35 + c.composure * 0.3 + c.ball_control * 0.35) * m : tr.k === 'recorte' ? c.agility * 0.5 * f + (c.dribbling * 0.35 + c.balance * 0.15) * m
+      : tr.k === 'bicicleta' ? c.dribbling * 0.65 * m + c.agility * 0.35 * f : tr.k === 'ritmo' ? (c.acceleration * 0.6 + c.sprint_speed * 0.2) * f + c.dribbling * 0.2 * m
+      : tr.k === 'cano' ? (c.dribbling * 0.5 + c.ball_control * 0.5) * m : tr.k === 'ruleta' ? (c.ball_control * 0.55 + c.balance * 0.25) * m + c.agility * 0.2 * f : (c.sprint_speed * 0.6 + c.acceleration * 0.4) * f;
+    const D = T.fast ? (e.sprint_speed * 0.4 + e.acceleration * 0.25) * d.mp + e.def_awareness * 0.35 * d.mt : (e.def_awareness * 0.4 + e.standing_tackle * 0.35) * d.mt + (e.agility * 0.1 + e.reactions * 0.15) * d.mp;
+    let cover = 0;
+    for (const i of this.onPitch[d.team]) { const q = this.P[i]!; if (q !== d && q.pos !== 'GK' && hyp(q.x - p.x - tr.gx * 3, q.y - p.y - tr.gy * 3) < 3.5) cover++; }
+    const pd = clamp(TUNE.trick + T.mod + ((A + p.sb.dribble) - (D + d.sb.tackle)) / 100 * 1.25 + ((p.info.skill ?? 2) - 3) * 0.03 - cover * 0.08 - (this.doubled(p) ? 0.12 : 0), 0.12, 0.82);
+    if (this.rng.chance(pd)) {
+      p.st.dribbles++;
+      p.st.dribbles_ok++;
+      this.addRating(p, tr.k === 'cano' || tr.k === 'ruleta' ? 0.07 : 0.055);
+      this.addRating(d, -0.04);
+      this.beaten(p, d);
+      // se ha ido con la finta: da un paso hacia el lado que no era
+      d.stun = T.out * (0.75 + this.rng.next() * 0.35) * (1.25 - (e.reactions * d.mt) / 200);
+      d.vx = d.vx * 0.3 + tr.gy * tr.side * this.dir(p.team) * 1.6;
+      d.vy = d.vy * 0.3 - tr.gx * tr.side * this.dir(p.team) * 1.6;
+      p.burst = 0.8;
+      tr.go = true;
+      tr.t = tr.k === 'autopase' ? 1 : 0.8;
+      this.decideIn = dribbleOut(this.ax(p.team, p.x));
+      this.flash = { pid: p.i, text: T.name, n: this.stepN };
+      const ax = this.ax(p.team, p.x), s = p.info.short, o = d.info.short;
+      if (tr.k === 'cano') this.event('skill', p.team, `¡Caño de ${s} a ${o}!`, { pid: p.info.id, pid2: d.info.id });
+      else if (tr.k === 'ruleta') this.event('skill', p.team, `Ruleta de ${s}, que deja atrás a ${o}`, { pid: p.info.id, pid2: d.info.id });
+      else if (ax > 84) this.event('skill', p.team, tr.k === 'amago' ? `${s} amaga el tiro y sienta a ${o}` : tr.k === 'recorte' ? `Recorte de ${s} a ${o} cerca del área` : tr.k === 'bicicleta' ? `Bicicleta de ${s}: se va de ${o}` : `${s} deja atrás a ${o} en velocidad`, { pid: p.info.id, pid2: d.info.id });
+      return;
+    }
+    this.trick = null;
+    // le aguanta: sigue delante y hay que buscar otra cosa
+    if (this.rng.chance(0.42)) { p.st.dribbles++; this.addRating(p, -0.015); this.decideIn = Math.min(this.decideIn, 0.12); return; }
+    this.tackle(d, p, false, 0.16);
+  }
+
+  /** Contragolpe en marcha: hasta cuándo dura el de cada equipo (se corta si se pierde, se frena o el rival ya ha vuelto). */
+  brk: [number, number] = [-1, -1];
+  /** Marcaje al hombre de cada equipo: quién (`by`) a quién (`to`). */
+  man: [{ by: number; to: number } | null, { by: number; to: number } | null] = [null, null];
+  /** Dos contra uno de cada equipo: quién ayuda (`help`) al que está sufriendo (`par`) con quién (`to`). */
+  two: [Double | null, Double | null] = [null, null];
+  /** Se ha ido de uno: si ya van unas cuantas, el rival le pone dos encima. */
+  private beaten(p: RP, d: RP) {
+    p.hot++;
+    p.foe = d.i;
+    const tm = d.team, w = this.two[tm], slow = clamp((70 - (this.teams[tm].coach ?? 65)) * 0.03, -0.4, 0.9);
+    if (w && w.to === p.i) return;
+    if (this.t > 88 * 60 || p.hot < BRAIN.two + slow || (w && this.P[w.to]!.hot >= p.hot)) return;
+    const n = pickHelp(this, tm, p, d);
+    if (!n) return;
+    this.two[tm] = n;
+    this.event('tactic', tm, `2 contra 1 a ${p.info.short}: ayuda ${this.P[n.help]!.info.short}`, { pid: this.P[n.help]!.info.id, pid2: p.info.id });
+  }
+  /** Cada minuto se olvida un poco lo que ha pasado; cuando deja de hacer daño, se quita la ayuda. */
+  private cool() {
+    for (const p of this.P) if (p.hot > 0) p.hot *= 0.95;
+    for (const tm of [0, 1] as const) {
+      const w = this.two[tm];
+      if (!w) continue;
+      const p = this.P[w.to]!;
+      if (!p.on || !this.P[w.help]!.on || p.hot < 1 || this.tactic[tm].instr.double === 'no') this.two[tm] = p.on && p.hot >= 1 && this.tactic[tm].instr.double !== 'no' ? pickHelp(this, tm, p, this.P[w.par]!) : null;
+      else if (!this.P[w.par]!.on && p.foe >= 0) w.par = p.foe;
+    }
+  }
+  /** Rivales de campo entre el balón y su portería. */
+  private ahead(tm: 0 | 1, ax: number): number {
+    let n = 0;
+    for (const i of this.onPitch[(1 - tm) as 0 | 1]) { const q = this.P[i]!; if (q.pos !== 'GK' && this.ax(tm, q.x) > ax + 1) n++; }
+    return n;
+  }
+  private startBreak(p: RP) {
+    const tm = p.team, ax = this.ax(tm, p.x);
+    this.brk = [-1, -1];
+    if (this.dead || p.pos === 'GK' || ax < 14 || ax > 74) return;
+    if (this.ahead(tm, ax) <= (this.tactic[tm].instr.counter ? 6 : 5)) this.brk[tm] = this.t + 9;
   }
 
   private updateOwned(dt: number) {
     const p = this.P[this.owner]!;
     const gkHands = p.pos === 'GK' && this.ax(p.team, p.x) < 16.5;
+    const tr = this.trick;
+    if (tr) {
+      const d = this.P[tr.to]!, l = hyp(d.x - p.x, d.y - p.y);
+      tr.t -= dt;
+      if (tr.by !== p.i || !d.on) this.trick = null;
+      else if (!tr.go && (l > 4.2 || d.stun > 0)) this.trick = null;
+      else if (tr.t <= 0) { if (tr.go) this.trick = null; else { this.endTrick(p, d, tr); if (this.ball !== 'owned' || this.owner !== p.i) return; } }
+    }
+    const feint = this.trick && !this.trick.go ? this.trick : null;
+    if (this.brk[p.team] > this.t && this.stepN % 3 === 0) { const ax = this.ax(p.team, p.x); if (ax > 93 || this.ahead(p.team, ax) >= 8) this.brk[p.team] = -1; }
     {
       // el balón va al pie con su propia velocidad (no se pega de golpe)
-      const ex = p.x + p.fx * (gkHands ? 0.3 : 0.55) - this.bx, ey = p.y + p.fy * (gkHands ? 0.3 : 0.55) - this.by;
+      // en el caño y el autopase el balón va por delante y se corre a por él
+      const t1 = this.trick, far = t1 && t1.go && (t1.k === 'cano' || t1.k === 'autopase') ? Math.sin(Math.PI * clamp(t1.t / 0.9, 0, 1)) * (t1.k === 'cano' ? 1.7 : 2.6) : 0;
+      const ex = p.x + p.fx * ((gkHands ? 0.3 : 0.55) + far) - this.bx, ey = p.y + p.fy * ((gkHands ? 0.3 : 0.55) + far) - this.by;
       const d = hyp(ex, ey);
       const m = d > 0 ? Math.min(1, ((p.vmax + 6) * dt) / d) : 1;
       this.bx += ex * m;
@@ -843,13 +1075,15 @@ export class Match {
         const fresh = this.t - this.ownSince < 0.7 ? 1.3 : 1;
         // cerca de su área se aguanta más antes de entrar
         const calm = this.ax(opp, p.x) < 30 && this.ax(opp, p.x) > 13 ? 0.65 : 1;
-        const rate = TUNE.tackle * calm * (side ? 1 : 0.5) * fresh * (0.8 + (I.press / 100) * 0.4 + (I.tackling === 'duro' ? 0.25 : I.tackling === 'suave' ? -0.2 : 0));
-        if (this.rng.chance(rate * dt)) {
+        const rate = TUNE.tackle * calm * (side ? 1 : 0.5) * fresh * (0.9 + (I.press / 100) * 0.2 + (I.tackling === 'duro' ? 0.25 : I.tackling === 'suave' ? -0.2 : 0));
+        if (!(feint && near.i === feint.to) && this.rng.chance(rate * dt)) {
           this.tackle(near, p, !side);
           return;
         }
       }
     }
+    // con la finta a medias no se piensa en otra cosa
+    if (feint) return;
     this.decideIn -= dt;
     const pressure = near ? clamp((4.5 - nd) / 3.5, 0, 1) : 0;
     // si ve que se le echan encima, decide ya
@@ -859,7 +1093,8 @@ export class Match {
   }
 
   /** Entrada: `behind`, cuando se le va por detrás (más falta y menos éxito). */
-  private tackle(d: RP, c: RP, behind = false) {
+  private tackle(d: RP, c: RP, behind = false, edge0 = 0) {
+    this.trick = null;
     const I = this.tactic[d.team].instr;
     d.st.tackles++;
     this.stats[d.team].tackles++;
@@ -871,15 +1106,17 @@ export class Match {
       const q = this.P[i]!;
       if (q.i !== d.i && q.pos !== 'GK' && hyp(q.x - c.x, q.y - c.y) < 4) cover++;
     }
-    const pWin = clamp(TUNE.win + (tk - dr) / 100 * 1.1 + hard * 0.04 + Math.min(2, cover) * 0.05 - (behind ? 0.14 : 0), 0.15, 0.85);
+    const pWin = clamp(TUNE.win + edge0 + (tk - dr) / 100 * 1.1 + hard * 0.04 + Math.min(2, cover) * 0.05 - (behind ? 0.14 : 0) - (d.yellow > 0 ? 0.045 : 0), 0.15, 0.85);
     const won = this.rng.chance(pWin);
     const aggr = d.a.aggression / 100;
     let pFoul = TUNE.foul * (won ? 0.1 : 0.4) * (0.6 + aggr * 0.8) * (hard > 0 ? 1.45 : hard < 0 ? 0.6 : 1) * (behind ? 1.5 : 1);
     if (d.yellow > 0) pFoul *= 0.7;
+    // falta táctica: cortar la contra antes de que llegue arriba
+    else if (this.brk[c.team] > this.t && this.ax(c.team, c.x) > 32 && this.ax(c.team, c.x) < 80 && this.ahead(c.team, this.ax(c.team, c.x)) <= 4) pFoul *= 1.7;
     {
       // en el área se mide mucho más
       const cax = this.ax(c.team, c.x), cay = this.ay(c.team, c.y);
-      if (cax > PITCH_L - 16.5 && Math.abs(cay - PITCH_W / 2) < 20.16) pFoul *= 0.24;
+      if (cax > PITCH_L - 16.5 && Math.abs(cay - PITCH_W / 2) < 20.16) pFoul *= 0.42;
     }
     d.anim = this.rng.chance(0.35) ? 'slide' : 'kick';
     d.animT = 0.6;
@@ -890,7 +1127,7 @@ export class Match {
     if (won) {
       d.st.tackles_ok++;
       c.st.dribbles++;
-      this.addRating(d, 0.11);
+      this.addRating(d, 0.07);
       this.addRating(c, -0.05);
       c.stun = 0.6;
       const edge = Math.min(c.y, PITCH_W - c.y);
@@ -908,15 +1145,15 @@ export class Match {
     } else {
       c.st.dribbles++;
       c.st.dribbles_ok++;
-      this.addRating(c, 0.08);
+      this.addRating(c, 0.055);
       this.addRating(d, -0.04);
       d.stun = 0.8 + (1 - (d.c.reactions * d.mt) / 100) * 1.4;
       d.vx *= 0.3;
       d.vy *= 0.3;
       if (d.anim === 'slide') { d.anim = 'fall'; d.animT = 0.8; }
+      this.beaten(c, d);
       // el que regatea sale con ventaja
-      c.vx = c.fx * c.vmax * 0.8;
-      c.vy = c.fy * c.vmax * 0.8;
+      c.burst = 0.6;
       this.decideIn = Math.max(this.decideIn, 0.35);
     }
   }
@@ -934,10 +1171,11 @@ export class Match {
     const lastMan = ax > 70 && this.defendersBehind(atk, ax) <= 1;
     if (lastMan) pY += 0.35;
     if (inBox) pY += 0.1;
+    if (this.brk[atk] > this.t && ax > 32 && ax < 80) pY += 0.2;
     const pR = (lastMan && inBox ? 0.02 : lastMan ? 0.03 : 0.0008) * (hard > 0 ? 1.5 : 1);
     if (this.rng.chance(pR)) this.card(d, 'red');
     else if (this.rng.chance(pY)) this.card(d, 'yellow');
-    if (this.rng.chance(0.004 * (hard > 0 ? 2 : 1))) this.injure(c);
+    if (this.rng.chance(0.004 * (hard > 0 ? 2 : 1) * tiredRisk(c))) this.injure(c);
     if (inBox) {
       this.event('penalty', atk, `¡Penalti! Falta de ${d.info.short} sobre ${c.info.short}`, { pid: c.info.id, pid2: d.info.id, x: c.x, y: c.y });
       this.setDead('penalty', atk, this.absX(atk, PITCH_L - 11), PITCH_W / 2, 45);
@@ -962,7 +1200,7 @@ export class Match {
       this.stats[p.team].yellow++;
       this.addRating(p, -0.25);
       if (p.yellow >= 2) {
-        this.event('yellow', p.team, `Segunda amarilla a ${p.info.short}`, { pid: p.info.id });
+        this.event('red', p.team, `Segunda amarilla: ${p.info.short}, expulsado`, { pid: p.info.id });
         this.sendOff(p);
         return;
       }
@@ -1050,6 +1288,8 @@ export class Match {
     const opp = (1 - team) as 0 | 1;
     const dGoal = hyp(PITCH_L - ax, ay - PITCH_W / 2);
     const held = this.t - this.ownSince;
+    // al que ya ha dado muchos pases de gol le tapan más las líneas
+    const seer = 1 - 1 / (1 + 0.09 * Math.max(0, p.st.key_passes - 2));
     const vis = ((p.c.vision * p.mt) * 0.5 + (p.c.composure * p.mt) * 0.3 + (p.c.reactions * p.mt) * 0.2) / 100;
     const noise = clamp(1.1 - vis, 0.1, 0.6) * TUNE.noise;
     let best = { v: -1, kind: 'hold' as string, target: -1, tx: 0, ty: 0 };
@@ -1086,11 +1326,12 @@ export class Match {
     /* tiro */
     if (dGoal < 34 && ax > PITCH_L / 2) {
       const xg = this.shotXg(p, ax, ay);
+      const leg = this.legSide(p, ay);
       const sk = dGoal > 20 ? (p.c.long_shots * p.mt) : (p.c.finishing * p.mt);
       // recién recibida de espaldas y con uno encima no se puede tirar bien: mejor dejarla de cara
       const lp = this.lastPasser >= 0 && this.lastPasser !== p.i ? this.P[this.lastPasser]! : null;
       const turned = held < 1 && nd < 2.6 && lp && this.ax(team, lp.x) < ax - 4 ? 0.55 : 1;
-      const pGoal = xg * turned * clamp(1 + (sk - 74) / 100 * 1.6, 0.55, 1.6);
+      const pGoal = xg * turned * clamp(1 + (sk - 74) / 100 * 1.6, 0.55, 1.6) * (leg > 0 ? 1.05 : 1 - this.badLeg(p) * (leg < 0 ? 0.45 : 0.2));
       const longF = dGoal > 19 ? 0.7 + (I.longShots / 100) * 0.6 : 1;
       // con el camino tapado no se tira por tirar; de lejos, solo si nadie sale
       const open = nd > 2.2 ? 1.1 : 0.92;
@@ -1121,10 +1362,13 @@ export class Match {
           const x = clamp(q.x + (rx / rn) * go, 2, PITCH_L - 2), y = clamp(q.y + (ry / rn) * go, 2, PITCH_W - 2);
           const l = hyp(x - p.x, y - p.y);
           if (l < 6 || l > 48) continue;
-          const kind = l > 27 || this.laneThreat(opp, p.x, p.y, x, y) > 0.35 ? 'long' : 'through';
-          const ps = this.passProb(p, q, x, y, kind === 'long' ? 'long' : 'through', pressure);
-          const v = ps * (kind === 'long' ? TUNE.lob : 1) * worth(this.ax(team, x), this.ay(team, y)) * 1.12 * this.watched(q) - (1 - ps) * lossAt(this.ax(team, x), this.ay(team, y)) * 0.8 + R.b.through * 0.005 + style * 0.003;
-          consider(v, kind === 'long' ? 'lob' : 'through', j, x, y);
+          // por el suelo si cabe entre los defensas; por encima solo cuando no hay otra
+          for (const kind of l > 32 ? (['long'] as const) : l < 17 ? (['through'] as const) : (['through', 'long'] as const)) {
+            const ps = this.passProb(p, q, x, y, kind, pressure);
+            const v = ps * (kind === 'long' ? TUNE.lob : 1.08) * worth(this.ax(team, x), this.ay(team, y)) * 1.12 * this.watched(q) - (1 - ps) * lossAt(this.ax(team, x), this.ay(team, y)) * 0.8 + R.b.through * 0.005 + style * (kind === 'long' ? 0.004 : 0.001);
+            // la devolución de la pared se da casi sin pensar
+            consider(v - Math.abs(v) * seer + (q.i === this.wall && kind === 'through' ? TUNE.back * ps : 0), kind === 'long' ? 'lob' : 'through', j, x, y);
+          }
         }
         continue;
       }
@@ -1136,13 +1380,16 @@ export class Match {
       const L = hyp(rx - p.x, ry - p.y);
       const sp = room(this.nearestOpp(opp, rx, ry, true));
       const fwd = (rax - ax) / 40;
-      const base = worth(rax, ray) * sp * (rax > 78 ? this.watched(q) : 1);
-      let extra = (style - 0.5) * 0.006 * fwd + (q.i === this.lastPasser ? back : 0);
+      let base = worth(rax, ray) * sp * (rax > 78 ? this.watched(q) : 1);
+      // a quien se queda en posición de tirar: pase atrás, pase de la muerte, dejada en la frontal
+      const dg = hyp(PITCH_L - rax, ray - PITCH_W / 2);
+      if (dg < 21 && rax < PITCH_L - 2) base = Math.max(base, baseXg(rax, ray) * TUNE.setup * clamp(this.nearestOpp(opp, rx, ry, true) / 3.4, 0.2, 1) * this.watched(q));
+      let extra = ((style - 0.5) * 0.0036 + 0.0024) * fwd + (q.i === this.lastPasser ? back : 0);
       if (I.focus !== 'mix' && rax > 40) {
         const side = ray < PITCH_W * 0.33 ? 'left' : ray > PITCH_W * 0.67 ? 'right' : 'center';
-        if (side === I.focus) extra += 0.002;
+        extra += side === I.focus ? 0.0035 : -0.0012;
       }
-      if (I.counter && this.t - this.possSince < 7 && fwd > 0.3) extra += 0.004;
+      if (this.brk[team] > this.t) extra += fwd > 0.1 ? 0.004 * Math.min(1, fwd * 1.6) : -0.003;
       if (q.pos === 'GK') extra -= 0.006 * (1 - pressure);
       const cost = lossAt(rax, ray);
       if (L < 32) {
@@ -1175,10 +1422,10 @@ export class Match {
         }
       }
       if (inBox) {
-        const cq = ((p.c.crossing * p.mt) + p.sb.cross) / 100;
+        const cq = (((p.c.crossing * p.mt) + p.sb.cross) / 100) * (this.legSide(p, ay) < 0 ? 1.03 : 0.95 - this.badLeg(p) * 0.35);
         const pw = clamp(0.06 + Math.min(4, inBox) * 0.045 + bestAir * 0.5, 0, 0.7) * (0.6 + cq * 0.6) * (1 - pressure * 0.3);
         const v = TUNE.cross * (pw * 0.115 * (0.7 + I.crosses / 100 * 0.6) * (0.75 + R.b.cross * 0.5) + 0.008) - (1 - pw) * 0.006 + Math.max(0, bestAir - 0.4) * 0.05 * (I.crosses / 100);
-        consider(v, 'cross');
+        consider(v - Math.abs(v) * seer, 'cross');
       }
     }
 
@@ -1190,8 +1437,8 @@ export class Match {
       const d = this.nearestMan(opp, p.x, p.y);
       if (d && this.ax(team, d.x) > ax + 0.2 && d.stun <= 0) {
         const dr = ((p.c.dribbling * p.mt) * 0.5 + (p.c.agility * p.mp) * 0.25 + (p.c.acceleration * p.mp) * 0.25) + p.sb.dribble, tk = ((d.c.standing_tackle * d.mt) * 0.5 + (d.c.def_awareness * d.mt) * 0.5) + d.sb.tackle;
-        const pd = clamp(0.5 + (dr - tk) / 100 * 1.1, 0.25, 0.75);
-        consider(pd * worth(Math.min(PITCH_L - 2, ax + 7), ay + (PITCH_W / 2 - ay) * 0.15) * 1.1 - (1 - pd) * loss + (R.b.dribble - 0.5) * 0.012 + (I.dribble - 50) / 100 * 0.008 - tired, 'take', d.i);
+        const pd = clamp(0.5 + (dr - tk) / 100 * 1.1 + ((p.info.skill ?? 2) - 3) * 0.03 - (this.doubled(p) ? 0.2 : 0), 0.15, 0.78);
+        if (this.t >= p.dare) consider(pd * worth(Math.min(PITCH_L - 2, ax + 7), ay + (PITCH_W / 2 - ay) * 0.15) * 1.1 - (1 - pd) * loss + (R.b.dribble - 0.5) * 0.012 + (I.dribble - 50) / 100 * 0.008 + ((p.info.skill ?? 2) - 2.6) * 0.0022 * clamp((ax - 40) / 30, 0, 1) - TUNE.take - tired, 'take', d.i);
       }
     }
     /* aguantarla un momento mientras se mueven los demás */
@@ -1210,7 +1457,7 @@ export class Match {
       case 'take': {
         // se va a por él: el duelo se juega cuando están encima
         const d = this.P[best.target]!;
-        if (hyp(d.x - p.x, d.y - p.y) < 1.9) return this.tackle(d, p);
+        if (hyp(d.x - p.x, d.y - p.y) < 3) return this.startTrick(p, d);
         this.hold = false;
         this.decideIn = 0.25;
         this.carryDir(p);
@@ -1241,6 +1488,8 @@ export class Match {
       OV[N++] = q.vmax * 0.9;
     }
     const vc = p.vk * 0.72;
+    // con la pierna cambiada tira hacia dentro, a su pie bueno; por su banda, hacia fuera para centrar
+    const legIn = this.legSide(p, ay) * 0.0022 * (0.4 + (5 - p.info.weak_foot) * 0.25);
     let bfx = 1, bfy = 0, bv = -9;
     for (let k = -5; k <= 5; k++) {
       const a = base + k * 0.4, c = Math.cos(a), s = Math.sin(a);
@@ -1265,7 +1514,7 @@ export class Match {
       if (y2 < 1 || y2 > PITCH_W - 1 || x2 > PITCH_L - 0.5) v -= 0.012;
       v += (c * mx + s * my) * 0.0016;
       // el extremo abierto busca línea de fondo; el de pierna cambiada, hacia dentro
-      if (ax > 60 && Math.abs(ay - PITCH_W / 2) > 12) { const inn = -Math.sign(ay - PITCH_W / 2) * s; v += inn * (R.b.inside - 0.45) * 0.008 - inn * (R.b.cross - 0.5) * 0.006; }
+      if (ax > 60 && Math.abs(ay - PITCH_W / 2) > 12) { const inn = -Math.sign(ay - PITCH_W / 2) * s; v += inn * (R.b.inside - 0.45) * 0.008 - inn * (R.b.cross - 0.5) * 0.006 + inn * legIn; }
       if (v > bv) { bv = v; bfx = c; bfy = s; }
     }
     return { fx: bfx * this.dir(team), fy: bfy * this.dir(team), v: bv };
@@ -1279,8 +1528,21 @@ export class Match {
       this.carryU = 0.35;
       return;
     }
-    const team = p.team;
-    if (this.clearRun(p)) {
+    const team = p.team, tr = this.trick;
+    if (tr && tr.by === p.i) {
+      if (tr.go) { p.fx = tr.gx; p.fy = tr.gy; this.carryU = 1; } else {
+        // la finta: el cuerpo se va hacia un lado (o gira) y el paso se acorta
+        const d = this.P[tr.to]!, ex = d.x - p.x, ey = d.y - p.y, n = hyp(ex, ey) || 1, w = 1 - tr.t / TRICKS[tr.k].T, s = -tr.side * this.dir(team);
+        const a = tr.k === 'ruleta' ? w * Math.PI * 1.6 * tr.side * this.dir(team) : tr.k === 'bicicleta' ? Math.sin(w * Math.PI * 3) * 1 * s : tr.k === 'recorte' ? 0.75 * s : tr.k === 'amago' ? 0.35 * s : tr.k === 'ritmo' ? 0.2 * s : 0;
+        p.fx = (ex * Math.cos(a) - ey * Math.sin(a)) / n;
+        p.fy = (ex * Math.sin(a) + ey * Math.cos(a)) / n;
+        this.carryU = tr.k === 'recorte' ? 0.5 : tr.k === 'autopase' ? 0.6 : 0.3;
+        const l = tr.k === 'ruleta' || tr.k === 'bicicleta' ? 0.9 : 2;
+        p.tx = clamp(p.x + (tr.k === 'ruleta' ? ex / n : p.fx) * l, 0.6, PITCH_L - 0.6);
+        p.ty = clamp(p.y + (tr.k === 'ruleta' ? ey / n : p.fy) * l, 0.6, PITCH_W - 0.6);
+        return;
+      }
+    } else if (this.clearRun(p)) {
       // derecho a portería, abriéndose un poco del que le persigue
       const gx = this.absX(team, PITCH_L) - p.x, gy = PITCH_W / 2 - p.y, n = hyp(gx, gy) || 1;
       p.fx = gx / n;
@@ -1291,7 +1553,7 @@ export class Match {
       p.fx = h.fx;
       p.fy = h.fy;
       const nd = this.nearestOpp((1 - team) as 0 | 1, p.x + p.fx * 5, p.y + p.fy * 5, true);
-      this.carryU = this.hold ? 0.3 : nd > 6 ? 0.88 : nd > 3 ? 0.72 : 0.55;
+      this.carryU = this.hold ? 0.3 : this.brk[team] > this.t && nd > 2.5 ? 1 : nd > 6 ? 0.88 : nd > 3 ? 0.72 : 0.55;
     }
     const l = this.hold ? 2 : 8;
     p.tx = clamp(p.x + p.fx * l, 0.6, PITCH_L - 0.6);
@@ -1327,7 +1589,7 @@ export class Match {
       mg = Math.min(mg, end + (long ? 0.12 : 0.05));
       if (mg < 0.6) keep *= 1 - TUNE.cut / (1 + Math.exp((mg + 0.16) / 0.11)) * (long ? 0.72 : 1);
     }
-    const sig = passSigma(skill, pressure, long) * L;
+    const sig = passSigma(skill, pressure, long, this.tactic[p.team].instr.passing / 100) * L;
     const miss = clamp((sig - 0.45) * 0.17, 0, 0.5);
     const ctrl = clamp(0.985 + ((q.c.ball_control * q.mt) - 75) / 600 - (long ? 0.05 : 0), 0.85, 0.995);
     return clamp(keep * (1 - miss) * ctrl, 0.03, 0.985);
@@ -1416,6 +1678,13 @@ export class Match {
     return clamp(xg, 0.004, 0.9);
   }
 
+  /** Lo que pierde con la pierna mala (0 = las usa igual). */
+  private badLeg(p: RP) { return (5 - p.info.weak_foot) * 0.06; }
+  /** De qué lado está para su pierna: 1 = pierna cambiada (zurdo por la derecha), −1 = su banda natural, 0 = por el centro. */
+  private legSide(p: RP, ay: number) {
+    const lat = ay - PITCH_W / 2;
+    return Math.abs(lat) < 5 ? 0 : (lat > 0) === (p.info.foot === 'I') ? 1 : -1;
+  }
   private shoot(p: RP, header = false, volley = false) {
     const team = p.team;
     const ax = this.ax(team, p.x), ay = this.ay(team, p.y);
@@ -1428,8 +1697,17 @@ export class Match {
         : (volley ? (p.c.volleys * p.mt) * 0.5 + (p.c.finishing * p.mt) * 0.5 : (p.c.finishing * p.mt) * 0.75 + (p.c.composure * p.mt) * 0.25) + p.sb.shot;
     this.lastDuelMargin = 0;
     const gk = this.gk((1 - team) as 0 | 1);
-    const gkq = gk ? (gk.a.gk_diving + gk.a.gk_reflexes + gk.a.gk_positioning + gk.a.gk_handling) / 4 : 30;
-    const foot = p.info.weak_foot < 3 && this.rng.chance(0.25) ? 0.88 : 1;
+    // la talla del portero: llega a más balones de lejos y de cabeza; de cerca casi no cuenta (190 cm = lo normal)
+    const tall = gk ? clamp(gk.info.height - 190, -14, 14) * (header || dGoal > 16 ? 0.6 : 0.15) : 0;
+    const gkq = gk ? (gk.a.gk_diving + gk.a.gk_reflexes + gk.a.gk_positioning + gk.a.gk_handling) / 4 + tall : 30;
+    /* con qué pierna: el de pierna cambiada se la acomoda para la buena; por su banda, a veces toca la mala */
+    const leg = this.legSide(p, ay), weak = !header && this.rng.chance(leg > 0 ? 0.06 : leg < 0 ? 0.3 : 0.2);
+    const right = (p.info.foot === 'D') !== weak;
+    const curve = (p.c.curve * p.mt) * (weak ? 0.8 : 1);
+    // la rosca: hay que saber darla y tener algo de distancia; los que le pegan duro tiran más recto
+    const spin = !header && dGoal > 9 && this.rng.chance(clamp((curve - 45) / 45 - (p.c.shot_power - 80) / 90 + (leg > 0 ? 0.2 : 0), 0.05, 0.9));
+    const curl = spin ? (right ? 1 : -1) * dGoal * clamp((curve - 30) / 60, 0.15, 1) * (0.07 + this.rng.next() * 0.05) : 0;
+    const foot = header ? 1 : (weak ? 1 - this.badLeg(p) : 1.02) * (spin && leg > 0 ? 1 + clamp((curve - 68) / 100, -0.1, 0.3) * 0.5 : 1);
     const mult = clamp(1 + (skill - 72) / 100 * 0.75 - (gkq - 72) / 100 * 0.7, 0.55, 1.45) * foot;
     const pGoal = clamp(xg * mult, 0.004, 0.92);
     const opp = (1 - team) as 0 | 1;
@@ -1464,6 +1742,9 @@ export class Match {
     let gx = this.absX(team, PITCH_L + 1.5);
     let gy = PITCH_W / 2 + (this.rng.next() - 0.5) * 2 * (GOAL_HALF - 0.35);
     let ez = 0.12 + Math.pow(this.rng.next(), 1.5) * 2.05;
+    // con rosca se busca el palo largo: sale abierta y vuelve hacia dentro
+    const farY = (right ? 1 : -1) * this.dir(team);
+    if (spin && leg > 0) { gy = PITCH_W / 2 + farY * (1.6 + this.rng.next() * 1.7); ez = 0.3 + this.rng.next() * 1.9; }
     if (outcome === 'goal' && gk && Math.abs(gy - gk.y) < 1.2) gy = clamp(gk.y + (gy >= gk.y ? 1 : -1) * (1.4 + this.rng.next() * 1.4), PITCH_W / 2 - 3.3, PITCH_W / 2 + 3.3);
     if (outcome === 'wide') {
       gx = this.absX(team, PITCH_L + 3.5);
@@ -1497,7 +1778,7 @@ export class Match {
       if (gk) gy = clamp(gy, gk.y - 3, gk.y + 3);
     }
     const speed = header ? 14 : 22 + (p.c.shot_power * p.mt) / 100 * 9;
-    this.fly({ kind: 'shot', from: p.i, to: gk?.i ?? -1, ex: gx, ey: gy, ez, k: 0.1, outcome, xg, shooter: p.i, assistBy, head: header, by }, speed, outcome === 'block' ? 0.2 : 0.4);
+    this.fly({ kind: 'shot', from: p.i, to: gk?.i ?? -1, ex: gx, ey: gy, ez, k: 0.1, outcome, xg, shooter: p.i, assistBy, head: header, by, curl: outcome === 'block' ? 0 : curl, how: header ? '' : spin && Math.abs(curl) > 1.1 ? ' con rosca' : weak ? ' con la pierna mala' : '' }, speed * (spin ? 0.93 : 1), outcome === 'block' ? 0.2 : 0.4);
     this.diveFor(gk);
     this.lastTouch = p.i;
     this.lastTeam = team;
@@ -1532,6 +1813,7 @@ export class Match {
     const reach = f.outcome === 'save' || f.outcome === 'parry' ? 1 : f.outcome === 'goal' ? 0.45 + this.rng.next() * 0.25 : 0.5;
     f.gx = gk.x + (line - gk.x) * 0.8;
     f.gy = gk.y + clamp(dy * reach, -3.4, 3.4);
+    if (f.outcome === 'save' || f.outcome === 'parry') { f.gx = f.ex + this.dir(gk.team) * -0.25; f.gy = f.ey - Math.sign(f.ey - gk.y) * Math.min(0.5, Math.abs(f.ey - gk.y)); }
     if (Math.abs(dy) > 0.7 || f.outcome === 'goal') {
       gk.anim = 'dive';
       gk.animT = f.T + 0.7;
@@ -1567,14 +1849,14 @@ export class Match {
     const skill = lofted ? (p.c.long_passing * p.mt) * 0.7 + (p.c.vision * p.mt) * 0.3 : (p.c.short_passing * p.mt) * 0.75 + (p.c.vision * p.mt) * 0.25;
     let L = hyp(rx - p.x, ry - p.y);
     const g = () => (this.rng.next() + this.rng.next() + this.rng.next() - 1.5) * 1.41;
-    let sig = passSigma(skill + p.sb.pass, clamp((4.5 - near) / 3.5, 0, 1), lofted) * L * (lofted && kind === 'through' ? 1.5 : 1);
+    let sig = passSigma(skill + p.sb.pass, clamp((4.5 - near) / 3.5, 0, 1), lofted, this.tactic[p.team].instr.passing / 100) * L * (lofted && kind === 'through' ? 1.5 : 1);
     if (this.rng.chance(0.015 + clamp((3 - near) / 3, 0, 1) * 0.02)) sig = sig * 3 + 0.8; // se le va
     const ux = (rx - p.x) / (L || 1), uy = (ry - p.y) / (L || 1);
     const a = g() * sig, c = g() * sig * 0.75;
     const ex = rx + ux * c - uy * a, ey = ry + uy * c + ux * a;
     L = hyp(ex - p.x, ey - p.y);
     this.fly({ kind: kind === 'through' ? 'through' : lofted ? 'long' : 'pass', from: p.i, to: q.i, ex, ey, ez: lofted ? 0.35 : 0, k: lofted ? 0.12 : 0.34, outcome: offside ? 'offside' : 'rec', peak: lofted ? undefined : L > 20 ? 0.4 : 0.04 }, passSpeed(L, lofted), 0.4);
-    if (lofted) this.flight!.peak = 1.226 * this.flight!.T * this.flight!.T;
+    if (lofted) { this.flight!.peak = 1.226 * this.flight!.T * this.flight!.T; this.flight!.curl = (p.info.foot === 'D' ? 1 : -1) * clamp((p.c.curve - 40) / 60, 0, 1) * L * 0.045; }
     this.lastTouch = p.i;
     this.lastTeam = team;
     this.lastPasser2 = this.lastPasser;
@@ -1585,7 +1867,35 @@ export class Match {
     p.fy = uy;
     q.tx = ex;
     q.ty = ey;
+    // se la devuelve: pared hecha
+    if (q.run > 0 && q.i === this.wall && q.i === this.lastPasser2) { this.walls[team]++; this.wall = -1; this.flash = { pid: q.i, text: 'Pared', n: this.stepN }; }
     q.run = 0;
+    q.mv = 0;
+    if (free || p.pos === 'GK') return;
+    const pax = this.ax(team, p.x), gain = this.ax(team, ex) - pax;
+    if (this.brk[team] > this.t && gain < -7) this.brk[team] = -1;
+    /* tercer hombre: mientras uno se la da a otro, un tercero ya ha arrancado al hueco que se abre */
+    if (!lofted && kind === 'pass' && gain > 1 && pax > 38 && pax < 86 && this.rng.chance(0.1 * TUNE.wall * (0.6 + this.tactic[team].instr.tempo / 125))) {
+      const off = this.offsideLine(team), qa = this.ax(team, ex), qy = this.ay(team, ey);
+      let best: RP | null = null, bv = 99;
+      for (const i of this.onPitch[team]) {
+        const o = this.P[i]!, oa = this.ax(team, o.x), oy = this.ay(team, o.y), d = hyp(oa - qa, oy - qy);
+        if (o === p || o === q || o.pos === 'GK' || o.run > 0 || o.rest > 1 || roleOf(o, o.role).b.runs < 0.45 || d < 7 || d > 24 || oa < qa - 9 || oa > off - 0.8) continue;
+        const v = d + Math.abs(oy - PITCH_W / 2) * 0.2 - o.c.positioning * 0.1;
+        if (v < bv) { bv = v; best = o; }
+      }
+      if (best) { best.run = 1.9 + this.rng.next() * 0.5; best.runK = 4; best.mv = 0; best.runX = this.absX(team, Math.min(99, off + 8)); best.runY = this.absY(team, clamp(this.ay(team, best.y) * 0.7 + qy * 0.3, 6, PITCH_W - 6)); }
+    }
+    /* pared: la suelta y sigue corriendo al hueco, por si se la devuelven */
+    if (!lofted && kind === 'pass' && L < 19 && gain > -7 && pax > 42 && pax < 90 && p.run <= 0) {
+      const R = roleOf(p, p.role), I = this.tactic[team].instr;
+      if (this.rng.chance(TUNE.wall * (0.05 + 0.24 * R.b.runs) * (this.brk[team] > this.t ? 1.5 : 1) * (0.6 + I.tempo / 125) * (near < 6 ? 1.2 : 0.8))) {
+        const pay = this.ay(team, p.y), off = this.offsideLine(team);
+        let by = pay, bv = -1;
+        for (const dy of [-7, 0, 7]) { const y = clamp(pay + dy + (PITCH_W / 2 - pay) * 0.15, 4, PITCH_W - 4), v = this.nearestOpp(opp, this.absX(team, Math.min(99, pax + 9)), this.absY(team, y), true) + this.rng.next() * 1.5; if (v > bv) { bv = v; by = y; } }
+        if (bv > 3.4) { this.wall = p.i; p.run = 1.5 + this.rng.next() * 0.6; p.runK = 2; p.mv = 0; p.runX = this.absX(team, clamp(pax + 10 + this.rng.next() * 5, 45, Math.max(pax + 5, Math.min(99, off + 6)))); p.runY = this.absY(team, by); }
+      }
+    }
   }
 
   private cross(p: RP, kind: 'cross' | 'corner' | 'freekick') {
@@ -1675,7 +1985,12 @@ export class Match {
         def = q;
       }
     }
-    const cq = (kind === 'corner' || kind === 'freekick' ? (p.c.crossing * p.mt) * 0.6 + (p.c.curve * p.mt) * 0.4 : (p.c.crossing * p.mt)) / 100;
+    /* pierna: por su banda la pone abierta, alejándose del portero; con la cambiada se cierra hacia la portería */
+    const set = kind !== 'cross', natural = this.legSide(p, this.ay(team, p.y)) < 0;
+    const useWeak = !set && !natural && this.rng.chance(p.info.weak_foot >= 4 ? 0.6 : 0.35);
+    const right = (p.info.foot === 'D') !== useWeak, closed = !natural && !useWeak;
+    const curl = (right ? 1 : -1) * clamp(((p.c.curve * p.mt) * (useWeak ? 0.75 : 1) - 25) / 60, 0.12, 1.1) * (set ? 4.6 : 3) * (0.8 + this.rng.next() * 0.4);
+    const cq = ((set ? (p.c.crossing * p.mt) * 0.6 + (p.c.curve * p.mt) * 0.4 : (p.c.crossing * p.mt)) / 100) * (useWeak ? 1 - this.badLeg(p) * 1.1 : natural && !set ? 1.02 : closed && !set ? 0.97 : 1);
     const gk = this.gk(opp);
     let outcome: Flight['outcome'];
     let to = -1;
@@ -1686,8 +2001,8 @@ export class Match {
     } else {
       const pDuel = def && dv < 7.5 ? this.duel(att, def, kind === 'corner' ? 0.35 : 0.05) : clamp(this.duel(att, def ?? att, 0) + 0.15, 0.45, 0.8);
       this.lastDuelMargin = def ? this.reach(att) - this.reach(def) : 15;
-      const pWin = clamp((pDuel * (0.5 + cq * 0.35) + (cq - 0.7) * 0.1) * (0.4 + 0.6 * pDuel), 0.04, 0.82);
-      const gkClaim = gk && tax > PITCH_L - 7 ? clamp(0.2 + (gk.a.gk_handling - 70) / 200, 0.05, 0.4) : 0.03;
+      const pWin = clamp((pDuel * (0.5 + cq * 0.35) + (cq - 0.7) * 0.1) * (0.4 + 0.6 * pDuel) * (closed ? 1.05 : 1), 0.04, 0.82);
+      const gkClaim = gk && tax > PITCH_L - 7 ? clamp(0.2 + (gk.a.gk_handling - 70) / 200 + (gk.info.height - 190) * 0.011 + (gk.c.jumping - 65) * 0.001 + gk.sb.claim * 0.007 + (closed ? 0.035 : -0.02), 0.05, 0.5) : 0.03;
       if (gk && this.rng.chance(gkClaim)) {
         outcome = 'claim';
         to = gk.i;
@@ -1715,7 +2030,7 @@ export class Match {
     }
     const high = outcome === 'header' || outcome === 'clearwin' ? 1.85 : outcome === 'claim' ? 2.2 : 0.15;
     const duel = outcome === 'header' ? (def && dv < 9 ? def.i : -1) : outcome === 'clearwin' ? (att?.i ?? -1) : -1;
-    this.fly({ kind: 'cross', from: p.i, to, ex, ey, ez: high, k: 0.14, outcome, duel }, speed, 0.8);
+    this.fly({ kind: 'cross', from: p.i, to, ex, ey, ez: high, k: 0.14, outcome, duel, curl: curl * clamp(hyp(ex - p.x, ey - p.y) / 30, 0.3, 1.2) }, speed, 0.8);
     this.lastTouch = p.i;
     this.lastTeam = team;
     this.lastPasser2 = this.lastPasser;
@@ -1776,8 +2091,8 @@ export class Match {
   /* ---------------- balón en el aire ---------------- */
   /** Punto del vuelo en marcha para una fracción `u` del recorrido. */
   flightPoint(u: number): [number, number] {
-    const f = this.flight!, w = u + f.k * u * (1 - u);
-    return [f.sx + (f.ex - f.sx) * w, f.sy + (f.ey - f.sy) * w];
+    const f = this.flight!, w = u + f.k * u * (1 - u), [cx, cy] = bend(f, w);
+    return [f.sx + (f.ex - f.sx) * w + cx, f.sy + (f.ey - f.sy) * w + cy];
   }
   private updateFlight(dt: number) {
     const f = this.flight!;
@@ -1822,7 +2137,10 @@ export class Match {
     if (f.t < 0.15) return false;
     const team = from.team, opp = (1 - team) as 0 | 1;
     const sx = this.bx - px, sy = this.by - py, l2 = sx * sx + sy * sy || 1e-6, v = Math.sqrt(l2) / this.dt;
-    const at = (q: RP) => { const w = clamp(((q.x - px) * sx + (q.y - py) * sy) / l2, 0, 1); return hyp(q.x - px - sx * w, q.y - py - sy * w); };
+    const along = (q: RP) => clamp(((q.x - px) * sx + (q.y - py) * sy) / l2, 0, 1);
+    const at = (q: RP) => { const w = along(q); return hyp(q.x - px - sx * w, q.y - py - sy * w); };
+    // el balón se queda en el punto donde lo toca, no donde habría llegado al acabar el paso
+    const stop = (q: RP) => { const w = along(q); this.bx = px + sx * w; this.by = py + sy * w; };
     const r = f.to >= 0 ? this.P[f.to]! : null;
     const rd = r && r.on && r.stun <= 0 ? at(r) : 99;
     let cut: RP | null = null, cd = 99;
@@ -1840,8 +2158,9 @@ export class Match {
       const gk = cut.pos === 'GK' && this.ax(opp, cut.x) < 17;
       const pc = gk ? 0.93 : clamp(0.72 + ((cut.c.interceptions * cut.mt) - 72) / 100 * 0.9 - Math.max(0, v - 13) * 0.03 - cd * 0.12, 0.2, 0.94);
       if (this.rng.chance(pc)) {
-        this.count(cut, 'interceptions', f.kind === 'clear' ? 0.1 : 0.45);
-        this.addRating(cut, 0.04);
+        stop(cut);
+        this.count(cut, 'interceptions', f.kind === 'clear' ? 0.06 : 0.26);
+        this.addRating(cut, 0.025);
         this.addRating(from, -0.03);
         this.lastTouch = cut.i;
         this.lastTeam = opp;
@@ -1859,6 +2178,7 @@ export class Match {
     }
     if (r && rd < 1.05 && this.bz < 1.7 && u > 0.2) {
       if (f.outcome === 'offside') { this.callOffside(f); return true; }
+      stop(r);
       this.receive(f, from, r, v);
       return true;
     }
@@ -1867,6 +2187,7 @@ export class Match {
       const q = this.P[i]!;
       if (q === from || q === r || q.stun > 0 || at(q) > 0.75) continue;
       if (rd < 6 && u < 0.97) continue; // la deja pasar
+      stop(q);
       this.receive(f, from, q, v);
       return true;
     }
@@ -1876,7 +2197,7 @@ export class Match {
     if (f.kind !== 'clear') {
       from.st.passes_ok++;
       this.stats[r.team].passes_ok++;
-      this.addRating(from, f.kind === 'through' ? 0.04 : 0.008);
+      this.addRating(from, f.kind === 'through' ? 0.035 : 0.006);
     }
     const near = this.nearestOpp((1 - r.team) as 0 | 1, r.x, r.y);
     const bad = TUNE.touch * clamp(0.012 + clamp((3 - near) / 3, 0, 1) * 0.07 + Math.max(0, v - 15) * 0.006 + (f.peak > 1.5 ? (f.kind === 'through' ? 0.22 : 0.06) : 0) - ((r.c.ball_control * r.mt) - 75) * 0.0018, 0.004, 0.4);
@@ -1956,7 +2277,7 @@ export class Match {
           this.addRating(gk, -0.35);
         }
         for (const i of this.onPitch[opp]) if (this.P[i]!.pos !== 'GK' && ROLE[this.P[i]!.role]!.b.back >= 0.8) this.addRating(this.P[i]!, -0.12);
-        this.event('goal', team, `¡GOL de ${p.info.short}${f.head ? ' de cabeza' : ''}!${assistText}`, { head: !!f.head, pid: p.info.id, pid2: f.assistBy !== undefined && f.assistBy >= 0 ? this.P[f.assistBy]!.info.id : undefined, x: f.sx, y: f.sy, xg });
+        this.event('goal', team, `¡GOL de ${p.info.short}${f.head ? ' de cabeza' : f.how ?? ''}!${assistText}`, { head: !!f.head, pid: p.info.id, pid2: f.assistBy !== undefined && f.assistBy >= 0 ? this.P[f.assistBy]!.info.id : undefined, x: f.sx, y: f.sy, xg });
         for (const i of this.onPitch[team]) {
           const q = this.P[i]!;
           if (hyp(q.x - p.x, q.y - p.y) < 25 || q.i === p.i) {
@@ -2156,6 +2477,8 @@ export class Match {
   }
 
   private setDead(kind: Restart, team: 0 | 1, x: number, y: number, wait: number) {
+    // ganando y con orden de perder tiempo, todo tarda más
+    if (this.tactic[team].instr.timeWasting && this.score[team] > this.score[1 - team]! && kind !== 'penalty') wait *= 1.45;
     // el balón no desaparece: sigue rodando (o se queda en la red) hasta que lo colocan
     if (this.flight) {
       const f = this.flight;
@@ -2174,8 +2497,8 @@ export class Match {
     const tac = this.tactic[team];
     const byId = (id: number | null) => (id === null ? null : this.onPitch[team].map((i) => this.P[i]!).find((p) => p.info.id === id) ?? null);
     if (kind === 'penalty') taker = byId(tac.takers.pk);
-    if (kind === 'corner') taker = byId(tac.takers.ck);
-    if (kind === 'freekick' && this.ax(team, x) > PITCH_L - 32) taker = byId(tac.takers.fk);
+    if (kind === 'corner') taker = byId(this.ay(team, y) > PITCH_W / 2 ? tac.takers.ckR ?? tac.takers.ck : tac.takers.ck);
+    if (kind === 'freekick' && this.ax(team, x) > PITCH_L - 32) taker = byId(this.ay(team, y) > PITCH_W / 2 ? tac.takers.fkR ?? tac.takers.fk : tac.takers.fk);
     if (kind === 'goalkick') taker = this.gk(team);
     if (!taker || !taker.on) taker = this.closestOf(team, x, y, true);
     if (kind === 'kickoff') {
@@ -2221,10 +2544,13 @@ export class Match {
       this.bx = clamp(this.bx, -m, PITCH_L + m);
       this.by = clamp(this.by, -5.5, PITCH_W + 5.5);
     } else {
-      this.bx = d.x;
-      this.by = d.y;
-      this.bz = d.kind === 'throw' && tk && tk.on && hyp(tk.x - d.x, tk.y - d.y) < 2 ? 2 : 0;
+      // alguien lo devuelve: llega rodando y frenándose hasta el punto de saque (nunca aparece allí de golpe)
+      const dx = d.x - this.bx, dy = d.y - this.by, l = hyp(dx, dy), v = clamp(Math.max(l * 1.5, l / Math.max(0.5, d.t - 0.8)), 1.8, 17) * dt;
+      if (l <= v) { this.bx = d.x; this.by = d.y; } else { this.bx += (dx / l) * v; this.by += (dy / l) * v; }
+      const up = d.kind === 'throw' && l < 0.6 && d.t < 3 && tk && tk.on && hyp(tk.x - d.x, tk.y - d.y) < 2 ? 2 : 0;
+      this.bz += (up - this.bz) * 0.5;
       this.bvx = this.bvy = this.bvz = 0;
+      if (d.t <= 0 && l > 0.7) { d.t = 0.2; return; }
     }
     if (!tk || !tk.on) {
       d.taker = this.closestOf(d.team, d.x, d.y)?.i ?? d.taker;
@@ -2291,7 +2617,10 @@ export class Match {
         if (dist < 30 && Math.abs(ay - PITCH_W / 2) < 16 && this.rng.chance(0.55)) {
           // tiro directo
           const fk = (tk.c.fk_accuracy * tk.mt) * 0.7 + (tk.c.curve * tk.mt) * 0.3;
-          const xg = clamp(0.06 * Math.pow(fk / 78, 2.2) * (dist < 22 ? 1.2 : 0.85), 0.015, 0.16);
+          // desde el lado de la pierna cambiada la rosca salva la barrera y se cierra al palo
+          const leg = this.legSide(tk, ay), right = tk.info.foot === 'D';
+          const xg = clamp(0.06 * Math.pow(fk / 78, 2.2) * (dist < 22 ? 1.2 : 0.85) * (1 + leg * 0.12), 0.015, 0.17);
+          const curl = (right ? 1 : -1) * dist * clamp(((tk.c.curve * tk.mt) - 25) / 60, 0.1, 1.05) * (0.09 + this.rng.next() * 0.05);
           this.stats[team].shots++;
           this.stats[team].xg += xg;
           tk.st.shots++;
@@ -2299,8 +2628,8 @@ export class Match {
           const gk = this.gk((1 - team) as 0 | 1);
           const u = this.rng.next();
           const outcome: Flight['outcome'] = u < xg ? 'goal' : u < xg + 0.3 ? 'save' : u < xg + 0.5 ? 'block' : 'wide';
-          const gy = PITCH_W / 2 + (this.rng.next() - 0.5) * 6;
-          this.fly({ kind: 'shot', from: tk.i, to: gk?.i ?? -1, ex: outcome === 'block' ? d.x + this.dir(team) * 9 : this.absX(team, PITCH_L + (outcome === 'goal' ? 1.5 : outcome === 'wide' ? 3.5 : -0.7)), ey: outcome === 'wide' ? PITCH_W / 2 + (this.rng.chance(0.5) ? 5 : -5) : gy, ez: outcome === 'block' ? 1.4 : 0.4 + this.rng.next() * 1.8, k: 0.12, outcome, xg, shooter: tk.i, assistBy: -1 }, 22);
+          const gy = PITCH_W / 2 + (leg >= 0 && this.rng.chance(0.7) ? (right ? 1 : -1) * this.dir(team) * (1.8 + this.rng.next() * 1.5) : (this.rng.next() - 0.5) * 6);
+          this.fly({ kind: 'shot', from: tk.i, to: gk?.i ?? -1, ex: outcome === 'block' ? d.x + this.dir(team) * 9 : this.absX(team, PITCH_L + (outcome === 'goal' ? 1.5 : outcome === 'wide' ? 3.5 : -0.7)), ey: outcome === 'wide' ? PITCH_W / 2 + (this.rng.chance(0.5) ? 5 : -5) : gy, ez: outcome === 'block' ? 1.4 : 0.4 + this.rng.next() * 1.8, k: 0.12, outcome, xg, shooter: tk.i, assistBy: -1, curl: outcome === 'block' ? curl * 0.4 : curl, how: ' de falta' }, 22);
           this.diveFor(gk);
           this.lastPasser = -1;
           tk.anim = 'kick';
@@ -2364,6 +2693,27 @@ export class Match {
     if (f && f.kind !== 'shot') return [clamp(f.ex, 0, PITCH_L), clamp(f.ey, 0, PITCH_W)];
     return [clamp(this.bx, 0, PITCH_L), clamp(this.by, 0, PITCH_W)];
   }
+  /** El balón «visto por el equipo»: el bloque lo sigue con calma, no salta con cada pase. */
+  calmRef: [number, number] = [PITCH_L / 2, PITCH_W / 2];
+  private calm(dt: number) {
+    const [x, y] = this.ref(), c = this.calmRef, d = hyp(x - c[0], y - c[1]);
+    // cuanto más lejos ha ido el balón, más rápido se mueve el bloque
+    const k = 1 - Math.exp(-dt / (this.dead ? 0.6 : d > 30 ? 0.7 : 1.15));
+    c[0] += (x - c[0]) * k;
+    c[1] += (y - c[1]) * k;
+  }
+/** Dónde juega cada hueco del dibujo con balón o sin él (ver `phaseSlots`). */
+  shapeOf(team: 0 | 1, attacking: boolean): { row: number; col: number }[] {
+    const t = this.tactic[team], k = attacking ? 0 : 1, I = t.instr;
+    let h = 7;
+    for (const s of t.slots) h = (Math.imul(h, 31) + s.row * 5 + s.col + s.role.charCodeAt(0) * 41 + s.role.length * 7) | 0;
+    const key = `${h}${attacking ? I.shapeAtt : I.shapeDef}`, c = this.shapes[team * 2 + k];
+    if (c && c.key === key) return c.v;
+    const v = phaseSlots(t.slots, I, attacking);
+    this.shapes[team * 2 + k] = { key, v };
+    return v;
+  }
+  private shapes: ({ key: string; v: { row: number; col: number }[] } | undefined)[] = [];
   roleOf(p: RP): RoleDef {
     return roleOf(p, p.role);
   }
@@ -2377,10 +2727,12 @@ export class Match {
 
   private movePlayers(dt: number) {
     const att = this.side();
+    this.calm(dt);
     const cel = !!this.dead && this.dead.kind === 'kickoff';
     for (const tm of this.onPitch) for (const i of tm) {
       const p = this.P[i]!;
       p.stun = Math.max(0, p.stun - dt);
+      p.burst = Math.max(0, p.burst - dt);
       if (p.animT > 0) {
         p.animT -= dt;
         if (p.animT <= 0) p.anim = null;
@@ -2400,7 +2752,7 @@ export class Match {
       for (const tm of [0, 1] as const) for (const i of this.onPitch[tm]) this.deadTarget(this.P[i]!, att === tm);
     } else if (this.ball === 'owned' && this.owner >= 0) {
       const p = this.P[this.owner]!;
-      if (this.stepN % 2 === 0 || hyp(p.tx - p.x, p.ty - p.y) < 1.2) this.carryDir(p);
+      if (this.stepN % 2 === 0 || this.trick || hyp(p.tx - p.x, p.ty - p.y) < 1.2) this.carryDir(p);
       p.urg = this.carryU;
       p.shape = false;
       p.job = 'balón';
@@ -2657,7 +3009,7 @@ export class Match {
   private moveOne(p: RP, dt: number, urg: number) {
     const shape = urg < 0, urgency = Math.abs(urg);
     const e = p.energy / 100;
-    let vmax = p.vk * (0.78 + 0.22 * Math.sqrt(e)) * (p.injured ? 0.6 : 1) * (this.owner === p.i ? 0.86 : 1);
+    let vmax = p.vk * (0.78 + 0.22 * Math.sqrt(e)) * (p.injured ? 0.6 : 1) * (this.owner === p.i ? 0.86 : 1) * (1 + 0.5 * this.edge[p.team][this.possTeam === p.team ? 0 : 1]);
     // con un defensor delante no se pasa por encima: o se para, o se va hacia un lado, o le regatea
     let bx = 0, by = 0;
     if (this.owner === p.i && p.stun <= 0) {
@@ -2695,7 +3047,7 @@ export class Match {
       want = d < 0.4 ? 0 : Math.min(vmax * urgency, d * 1.6);
     }
     // arrancar cuesta más cuanto más rápido se va; frenar o girar, menos
-    const acc = shape && !near ? MOVE.acc : p.ak * (want > v0 ? 1 - MOVE.fade * Math.min(1, v0 / vmax) : 1);
+    const acc = shape && !near ? MOVE.acc : p.ak * (p.burst > 0 ? 2.4 : 1) * (want > v0 ? 1 - MOVE.fade * Math.min(1, v0 / vmax) : 1);
     if (p.stun > 0 && p.anim === 'fall') want = 0;
     if (d > 0) {
       dx /= d;
@@ -2732,10 +3084,10 @@ export class Match {
     }
     // cansancio: correr gasta, andar recupera un poco
     const intensity = sp / 8;
-    p.energy -= dt * (0.0045 + intensity * intensity * 0.0125) * p.ek * (p.pos === 'GK' ? 0.25 : 1);
+    p.energy -= dt * (0.0045 + intensity * intensity * 0.0125) * p.ek * (p.pos === 'GK' ? 0.25 : 1) * (0.88 + this.tactic[p.team].instr.press * 0.0024);
     p.energy = clamp(p.energy, 10, 100);
     if ((this.stepN + p.i) % 5 === 0) this.tune(p);
-    if ((this.stepN + p.i) % 25 === 0 && !p.injured && this.rng.chance(25 * dt * 0.0000012 * (1 + (1 - e) * 4) * (intensity + 0.2))) this.injure(p);
+    if ((this.stepN + p.i) % 25 === 0 && !p.injured && this.rng.chance(25 * dt * 0.0000012 * (1 + (1 - e) * 4) * (intensity + 0.2) * tiredRisk(p))) this.injure(p);
   }
 
   /* ---------------- peligro (para el modo resumen) ---------------- */
@@ -2803,7 +3155,7 @@ export class Match {
     const gk = p.pos === 'GK';
     const back = gk || (ROLE[p.role]?.b.back ?? 0) >= 0.9;
     const mins = Math.max(1, (p.exitT ?? this.t) - p.enterT) / 60;
-    let r = 6.5 - (EXPECTED[p.pos] ?? 0.6) * Math.min(1.1, mins / 90);
+    let r = 6.62 - (EXPECTED[p.pos] ?? 0.6) * Math.min(1.1, mins / 90);
     r += s.goals * (gk ? 1.2 : 0.95) + s.assists * 0.6 + s.key_passes * 0.12 + Math.max(0, s.sot - s.goals) * 0.1 - Math.max(0, s.shots - s.sot) * 0.03;
     r += s.dribbles_ok * 0.07 - (s.dribbles - s.dribbles_ok) * 0.04;
     r += s.tackles_ok * 0.05 + s.interceptions * 0.1 + s.clearances * 0.04 - (s.tackles - s.tackles_ok) * 0.02;
@@ -2833,6 +3185,8 @@ export class Match {
   }
 
   /* ---------------- cambios y tácticas ---------------- */
+  /** Qué decide solo el entrenador del equipo del usuario: todo, o solo los cambios de jugadores. */
+  onlySubs: [boolean, boolean] = [false, false];
   apply(iv: Intervention): string | null {
     const team = iv.team;
     if (iv.sub) {
@@ -2880,8 +3234,48 @@ export class Match {
     }
     if (iv.instr) {
       this.tactic[team].instr = { ...this.tactic[team].instr, ...iv.instr };
+      this.shiftAt[team] = this.t;
+      if (iv.plan) this.event('tactic', team, `${this.teams[team].short}: ${iv.plan === 'mio' ? 'vuelve a su plan' : PLANS[iv.plan].name.toLowerCase()}`);
     }
+    if (iv.slots || iv.instr) this.planOf[team] = iv.plan ?? null;
     return null;
+  }
+
+  /** Qué plan rápido lleva puesto cada uno y cuándo tocó algo por última vez. */
+  planOf: [PlanKey | null, PlanKey | null] = ['mio', 'mio'];
+  private shiftAt: [number, number] = [-9999, -9999];
+  private flankAt: [number, number] = [-9999, -9999];
+  /** Lo que hay que cambiar para poner un plan rápido con los que están en el campo. */
+  planIv(team: 0 | 1, k: PlanKey): Intervention {
+    const mine = this.teams[team].tactic, now = this.tactic[team];
+    if (k === 'mio') {
+      const same = guessFormation(now.slots) === guessFormation(mine.slots);
+      return { team, plan: k, instr: { shapeAtt: 'base', shapeDef: 'base', ...mine.instr }, ...(same ? {} : { slots: this.arrange(team, this.onPitch[team].map((i) => this.P[i]!), mine.slots) }) };
+    }
+    const P = PLANS[k], r = P.want ? this.redraw(team, P.want, this.onPitch[team].map((i) => this.P[i]!)) : null;
+    return { team, plan: k, instr: P.instr, ...(r ? { slots: r.slots } : {}) };
+  }
+  /**
+   * Otro dibujo con esta gente: más ataque, más defensa o más medios. No es subir a uno: se recoloca el equipo entero
+   * en la formación que mejor les va, y solo si cada uno sabe jugar donde le toca.
+   */
+  private redraw(team: 0 | 1, want: 'att' | 'def' | 'mid', list: RP[]): { f: string; slots: Slot[]; v: number; moved: RP[] } | null {
+    const cur = this.tactic[team].slots;
+    const count = (sl: { row: number; col: number }[]) => ({ att: sl.filter((x) => x.row >= 4).length, def: sl.filter((x) => x.row === 1 || (x.row === 2 && (x.col === 0 || x.col === 4))).length, mid: sl.filter((x) => (x.row === 2 || x.row === 3 || x.row === 4) && x.col >= 1 && x.col <= 3).length });
+    const live = (sl: Slot[]) => sl.filter((x) => x.pid !== null), c0 = count(live(cur));
+    const at = (sl: Slot[], p: RP) => sl.find((x) => x.pid === p.info.id);
+    let best: { f: string; slots: Slot[]; v: number; moved: RP[] } | null = null;
+    for (const f of FORMATION_NAMES) {
+      if (f === guessFormation(cur)) continue;
+      const slots = this.arrange(team, list, emptySlots(f)), c = count(live(slots));
+      if (list.some((p) => !at(slots, p) || (p.pos !== 'GK' && !knowsPos(p.info.positions, slotPos(at(slots, p)!))))) continue;
+      const more = c[want] - c0[want];
+      if (more < 1 || (want === 'att' && c.def < 3)) continue;
+      const v = list.reduce((s, p) => s + placeValue(p.info, slotPos(at(slots, p)!)), 0) / list.length + Math.min(2, more) * 0.9;
+      const moved = list.filter((p) => p.on && slotPos(at(slots, p)!) !== p.pos);
+      if (!best || v > best.v) best = { f, slots, v, moved };
+    }
+    return best;
   }
 
   /** Nueva colocación con los jugadores ya puestos (por id) en sus huecos. */
@@ -2997,31 +3391,84 @@ export class Match {
         const lim = min < 62 ? 58 : min < 70 ? 69 : 75;
         const tired = players.filter((p) => p.pos !== 'GK' && !p.injured && p.energy < lim).sort((a, b) => a.energy - b.energy);
         for (const p of tired.slice(0, 4)) subOf(p, `${p.info.short} va ${p.energy < 58 ? 'muy ' : ''}cansado (${Math.round(p.energy)} %).`, 5 + (lim - p.energy) / 14, (s) => `Meter a ${s.info.short} por ${p.info.short}`, -4 - (lim - p.energy) * 0.25);
-        const risk = players.filter((p) => p.yellow === 1 && p.a.aggression > 60 && ROLE[p.role]!.b.back >= 0.7);
-        if (min < 80) for (const p of risk.slice(0, 1)) subOf(p, 'Está amonestado y entra mucho: riesgo de roja.', 4, (s) => `Quitar a ${p.info.short} (amarilla) por ${s.info.short}`, -4);
-        const poor = players.filter((p) => p.pos !== 'GK' && this.liveRating(p) < 5.9).sort((a, b) => this.liveRating(a) - this.liveRating(b));
-        for (const p of poor.slice(0, 1)) subOf(p, `No está en el partido (nota ${this.liveRating(p).toFixed(1)}).`, 4.6, (s) => `Cambiar a ${p.info.short} por ${s.info.short}`, -5);
-        if (gd < 0 && min >= 65) {
-          // un atacante más: sale un medio defensivo o un central y su hueco pasa arriba
-          const sl = this.tactic[team].slots;
-          const free = ([[5, 1], [5, 3], [5, 2], [4, 2]] as const).find(([r, c]) => !sl.some((s) => s.row === r && s.col === c));
-          const cbs = players.filter((p) => p.pos === 'CB').length, dms = players.filter((p) => p.pos === 'CDM' || p.pos === 'CM');
-          const def = dms.length > 2 || (dms.length === 2 && min >= 78) ? dms.sort((a, b) => ROLE[b.role]!.b.back - ROLE[a.role]!.b.back || a.energy - b.energy)[0] : cbs > 2 ? players.find((p) => p.pos === 'CB') : undefined;
-          const strikers = sl.filter((s) => s.row === 5).length;
-          if (free && def && strikers < 2) {
-            const nx = sl.map((s, i) => (i === def.slot ? { ...s, row: free[0], col: free[1], role: 'af', pid: null } : s));
-            const r = this.planSub(team, def, false, nx, (b) => b.info.positions.some((q) => ['ST', 'CF', 'CAM', 'LW', 'RW'].includes(q)));
-            if (r) out.push({ kind: 'sub', text: `Más pólvora: ${r.inn.info.short} por ${def.info.short}`, why: `Vamos perdiendo: un atacante más (${guessFormation(r.slots)}).`, iv: { team, sub: { out: def.info.id, in: r.inn.info.id }, slots: r.slots }, prio: 5 + (min - 65) / 20 });
-          }
+        const poor = players.filter((p) => p.pos !== 'GK' && this.liveRating(p) < 5.8).sort((a, b) => this.liveRating(a) - this.liveRating(b));
+        for (const p of poor.slice(0, 1)) subOf(p, `No está en el partido (nota ${this.liveRating(p).toFixed(1).replace('.', ',')}).`, 4.6, (s) => `Cambiar a ${p.info.short} por ${s.info.short}`, -5);
+      }
+      if (min >= 44) {
+        // amonestado, entra mucho o le están buscando: mejor no jugársela
+        const near = (p: RP) => { const c = this.tactic[team].slots[p.slot]!.col, f = this.tactic[opp].instr.focus; return (f === 'left' && c === 4) || (f === 'right' && c === 0) ? 1 : 0; };
+        const risk = players.filter((p) => p.yellow === 1 && p.pos !== 'GK' && ROLE[p.role]!.b.back >= 0.55).map((p) => ({ p, r: (p.a.aggression - 55) / 30 + p.st.fouls * 0.3 + near(p) * 0.8 + ROLE[p.role]!.b.back * 0.5 })).sort((a, b) => b.r - a.r)[0];
+        if (risk && risk.r > 1.15 && min < 82) subOf(risk.p, near(risk.p) ? 'Tiene amarilla y le están atacando por su banda.' : 'Tiene amarilla y entra mucho: riesgo de roja.', 4 + Math.min(1.4, risk.r * 0.6), (s) => `Quitar a ${risk.p.info.short} (amarilla) por ${s.info.short}`, -4);
+      }
+      // expulsión: si falta un central (o el que hay no lo es), entra uno y se sacrifica a uno de arriba
+      if (players.length < 11) {
+        const back = players.filter((p) => { const s = this.tactic[team].slots[p.slot]!; return s.row === 1 && s.col >= 1 && s.col <= 3; });
+        const lame = back.length < 2 || back.some((p) => !knowsPos(p.info.positions, 'CB'));
+        if (lame && gd > -2) for (const p of players.filter((q) => this.tactic[team].slots[q.slot]!.row >= 4).sort((a, b) => a.info.ovr * a.energy - b.info.ovr * b.energy).slice(0, 2)) {
+          const n = out.length;
+          subOf(p, 'Nos falta un central: hay que recomponer la defensa.', 9, (s) => `Recomponer atrás: ${s.info.short} por ${p.info.short}`, -14);
+          if (out.length > n && out[n]!.iv?.sub && !this.P.find((q) => q.info.id === out[n]!.iv!.sub!.in)!.info.positions.includes('CB')) out.length = n;
+          else if (out.length > n) break;
         }
       }
     }
+
+    /* cambiar el dibujo entero, con un cambio de piezas si hace falta */
+    const cool = this.t - this.shiftAt[team];
+    const swapFor = (want: 'att' | 'def', from: (r: number, c: number) => boolean, into: Pos[]) => {
+      if (this.subsLeft[team] <= 0) return null;
+      const bench = this.bench[team].map((i) => this.P[i]!).filter((p) => !p.usedSub && p.exitT === null && !p.injured && p.info.positions.some((q) => into.includes(q))).sort((a, b) => b.info.ovr - a.info.ovr).slice(0, 2);
+      const outs = players.filter((p) => { const x = this.tactic[team].slots[p.slot]!; return p.pos !== 'GK' && from(x.row, x.col); }).sort((a, b) => a.energy + a.info.ovr - b.energy - b.info.ovr).slice(0, 3);
+      let best: { o: RP; inn: RP; r: NonNullable<ReturnType<Match['redraw']>> } | null = null;
+      for (const inn of bench) for (const o of outs) { const r = this.redraw(team, want, [...players.filter((p) => p !== o), inn]); if (r && (!best || r.v > best.r.v)) best = { o, inn, r }; }
+      return best;
+    };
+    const tell = (moved: RP[], sl: Slot[]) => moved.slice(0, 3).map((q) => `${q.info.short} a ${POS_ES[slotPos(sl.find((x) => x.pid === q.info.id)!)]}`).join(', ');
+    if (cool > 600 && players.length >= 10) {
+      if (gd < 0 && min >= 60) {
+        const b = swapFor('att', (r, c) => (r <= 3 && c >= 1 && c <= 3) || r === 1, ['ST', 'CF', 'CAM', 'LW', 'RW']);
+        if (b) out.push({ kind: 'formation', text: `Pasar a ${b.r.f}: ${b.inn.info.short} por ${b.o.info.short}`, why: `Vamos perdiendo: un atacante más y el equipo recolocado${b.r.moved.length ? ` (${tell(b.r.moved, b.r.slots)})` : ''}.`, iv: { team, sub: { out: b.o.info.id, in: b.inn.info.id }, slots: b.r.slots }, prio: 5 + (min - 60) / 18 });
+        else { const r = this.redraw(team, 'att', players); if (r) out.push({ kind: 'formation', text: `Pasar a ${r.f}`, why: `Vamos perdiendo: más gente arriba${r.moved.length ? ` (${tell(r.moved, r.slots)})` : ''}.`, iv: { team, slots: r.slots }, prio: 4.5 + (min - 60) / 18 }); }
+      } else if (gd === 1 && min >= 74 && this.stats[opp].xg > this.stats[team].xg * 0.7) {
+        const b = swapFor('def', (r) => r >= 4, ['CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM']);
+        if (b) out.push({ kind: 'formation', text: `Cerrar con ${b.r.f}: ${b.inn.info.short} por ${b.o.info.short}`, why: `Aprietan: uno más atrás para guardar el resultado${b.r.moved.length ? ` (${tell(b.r.moved, b.r.slots)})` : ''}.`, iv: { team, sub: { out: b.o.info.id, in: b.inn.info.id }, slots: b.r.slots }, prio: 5 + (min - 74) / 14 });
+      } else if (min >= 30 && min < 70 && this.stats[team].poss < this.stats[opp].poss * 0.62 && this.stats[opp].xg > this.stats[team].xg + 0.5) {
+        const r = this.redraw(team, 'mid', players);
+        if (r) out.push({ kind: 'formation', text: `Pasar a ${r.f}`, why: `Nos ganan el medio: uno más por dentro${r.moved.length ? ` (${tell(r.moved, r.slots)})` : ''}.`, iv: { team, slots: r.slots }, prio: 4 });
+      }
+    }
+
+    /* expulsiones: con uno menos, juntarse y salir a la contra; con uno más, abrir el campo y mandar */
+    const men = players.length - this.onPitch[opp].length;
+    if (men < 0 && I.mentality > (gd < 0 ? 3 : 2) && cool > 60) out.push({ kind: 'instr', text: 'Con uno menos: juntarse y salir a la contra', why: 'No llegamos a presionar arriba: mejor bloque bajo y correr cuando se pueda.', iv: { team, instr: { mentality: gd < 0 ? 3 : 2, line: Math.min(I.line, 36), press: Math.min(I.press, 34), compact: Math.max(I.compact, 68), counter: true, shapeDef: players.length > 9 ? 'extremos' : 'base', shapeAtt: 'base' } }, prio: 7 });
+    if (men > 0 && gd < 2 && I.mentality < 4 && cool > 60) out.push({ kind: 'instr', text: 'Somos uno más: a por ellos', why: 'Abrir el campo, laterales arriba y mover rápido para que no lleguen.', iv: { team, instr: { mentality: 4, line: Math.max(I.line, 62), width: Math.max(I.width, 68), press: Math.max(I.press, 60), tempo: Math.max(I.tempo, 60), counter: false, shapeAtt: 'laterales', shapeDef: 'base' } }, prio: 7 });
+
+    /* por qué banda entrar: su defensa amonestado, el que lo está pasando mal o el que es peor */
+    if (min >= 18 && this.t - this.flankAt[team] > 900) {
+      const soft = (side: 'left' | 'right') => {
+        const col = side === 'left' ? 4 : 0;
+        const D = this.onPitch[opp].map((i) => this.P[i]!).filter((p) => { const x = this.tactic[opp].slots[p.slot]!; return x.col === col && (x.row === 1 || x.row === 2); })[0];
+        const A = players.filter((p) => { const x = this.tactic[team].slots[p.slot]!; return x.col === 4 - col && x.row >= 3; })[0];
+        if (!D) return { v: 1.1, D: null as RP | null, why: 'Por ese lado no tienen lateral.' };
+        const bad = clamp(6.4 - this.liveRating(D), 0, 1.2), gap = A ? (A.a.dribbling * 0.5 + A.a.sprint_speed * 0.5 - D.a.def_awareness * 0.5 - D.a.sprint_speed * 0.5) / 16 : -0.4;
+        return { v: (D.yellow ? 1.1 : 0) + bad * 0.8 + clamp(gap, -0.6, 0.9) + (D.energy < 62 ? 0.4 : 0), D, why: D.yellow ? `${D.info.short} tiene amarilla: no puede entrar fuerte.` : bad > 0.35 ? `${D.info.short} lo está pasando mal (nota ${this.liveRating(D).toFixed(1).replace('.', ',')}).` : `${A?.info.short ?? 'Nuestro extremo'} es mejor que ${D.info.short}.` };
+      };
+      const l = soft('left'), r = soft('right'), side = l.v >= r.v ? 'left' : 'right', b = side === 'left' ? l : r, o = side === 'left' ? r : l;
+      if (b.v > 0.95 && b.v > o.v + 0.45 && I.focus !== side) out.push({ kind: 'instr', text: `Atacar por la ${side === 'left' ? 'izquierda' : 'derecha'}`, why: b.why, iv: { team, instr: { focus: side } }, prio: 3.6 + Math.min(1.4, b.v - 0.9) });
+    }
+    // lateral amonestado y con problemas: que le ayuden
+    if (min >= 18 && (I.shapeDef ?? 'base') === 'base' && gd >= 0) {
+      const p = players.find((q) => q.yellow === 1 && [0, 4].includes(this.tactic[team].slots[q.slot]!.col) && this.tactic[team].slots[q.slot]!.row <= 2 && this.liveRating(q) < 6.5);
+      if (p) out.push({ kind: 'instr', text: 'Que los extremos ayuden atrás', why: `${p.info.short} tiene amarilla y le están encarando.`, iv: { team, instr: { shapeDef: 'extremos' } }, prio: 3.4 });
+    }
     // instrucciones según el marcador
-    if (gd < 0 && min >= 60 && I.mentality < 4) out.push({ kind: 'instr', text: 'Subir la mentalidad a ofensiva', why: 'Hay que ir a por el partido.', iv: { team, instr: { mentality: Math.min(5, I.mentality + 1), tempo: Math.max(I.tempo, 60) } }, prio: 5 });
+    if (gd < 0 && min >= 60 && I.mentality < 4 && men >= 0) out.push({ kind: 'instr', text: 'Subir la mentalidad a ofensiva', why: 'Hay que ir a por el partido.', iv: { team, instr: { mentality: Math.min(5, I.mentality + 1), tempo: Math.max(I.tempo, 60) } }, prio: 5 });
+    if (gd < 0 && gd >= -2 && min >= 80 && this.planOf[team] !== 'todo') out.push({ kind: 'instr', text: 'Todo al ataque', why: 'Quedan pocos minutos y ya no hay nada que guardar.', iv: this.planIv(team, 'todo'), prio: 5.5 });
+    if (gd === 1 && min >= 84 && this.planOf[team] !== 'autobus') out.push({ kind: 'instr', text: 'Poner el autobús', why: 'Ganamos por uno y queda muy poco.', iv: this.planIv(team, 'autobus'), prio: 5 });
     if (gd > 0 && min >= 75 && I.mentality > 2) out.push({ kind: 'instr', text: 'Bajar la mentalidad y la línea', why: 'Toca proteger el resultado.', iv: { team, instr: { mentality: Math.max(1, I.mentality - 1), line: Math.min(I.line, 40), timeWasting: true } }, prio: 4 });
     // por dónde nos hacen daño
     const oppXg = this.stats[opp].xg, ourXg = this.stats[team].xg;
-    if (min >= 25 && oppXg > ourXg + 0.8 && I.press > 45) out.push({ kind: 'instr', text: 'Juntar líneas y bajar la presión', why: `Nos están generando mucho (xG ${oppXg.toFixed(1)} a ${ourXg.toFixed(1)}).`, iv: { team, instr: { press: Math.max(30, I.press - 20), compact: Math.min(80, I.compact + 20) } }, prio: 3.5 });
+    if (min >= 25 && oppXg > ourXg + 0.8 && I.press > 45) out.push({ kind: 'instr', text: 'Juntar líneas y bajar la presión', why: `Nos están generando mucho (xG ${oppXg.toFixed(1).replace('.', ',')} a ${ourXg.toFixed(1).replace('.', ',')}).`, iv: { team, instr: { press: Math.max(30, I.press - 20), compact: Math.min(80, I.compact + 20) } }, prio: 3.5 });
     if (min >= 25 && this.stats[team].poss < this.stats[opp].poss * 0.6 && I.passing < 60) out.push({ kind: 'instr', text: 'Jugar más directo y al contragolpe', why: 'No tenemos el balón: aprovechar las transiciones.', iv: { team, instr: { passing: 70, counter: true } }, prio: 2.5 });
     const offs = this.stats[team].offsides;
     if (offs >= 4) out.push({ kind: 'info', text: 'Cuidado con los fueras de juego', why: `Llevamos ${offs}: el rival tira bien la línea.`, prio: 1.5 });
@@ -3037,10 +3484,16 @@ export class Match {
     let applied = 0;
     for (const a of adv) {
       if (!a.iv) continue;
-      if (a.kind === 'sub' && (a.prio >= 9 || (min >= 58 && min < 89 && a.prio >= 4.5))) {
-        if (!this.apply(a.iv)) applied++;
-      } else if (a.kind === 'instr' && a.prio >= 3.5 && this.rng.chance(0.5)) {
+      if (this.onlySubs[team] && a.kind !== 'sub') continue;
+      // recién tocado algo, se deja que funcione antes de volver a cambiarlo (salvo una expulsión)
+      if (a.kind !== 'sub' && a.prio < 6.5 && this.t - this.shiftAt[team] < 420) continue;
+      if ((a.kind === 'sub' || (a.kind === 'formation' && a.iv.sub)) && (a.prio >= 9 || (min >= 58 && min < 89 && a.prio >= 4.5) || (min >= 45 && a.prio >= 5))) {
+        if (a.kind === 'formation' && !this.rng.chance(0.35)) continue;
+        if (!this.apply(a.iv)) { applied++; if (a.kind === 'formation') this.shiftAt[team] = this.t; }
+      } else if (a.kind !== 'sub' && !a.iv.sub && a.prio >= 3.4 && this.rng.chance(a.prio >= 6.5 ? 0.9 : 0.4)) {
         this.apply(a.iv);
+        if (a.iv.instr?.focus) this.flankAt[team] = this.t;
+        this.shiftAt[team] = this.t;
         applied++;
       }
       if (applied >= 1) break;

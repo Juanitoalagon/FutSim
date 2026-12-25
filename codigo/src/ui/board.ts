@@ -10,8 +10,8 @@ import { gkKitsOf, type Kit } from '../core/clubs';
 export type BoardCam = 'top' | 'topfull' | 'topup' | 'topzoom';
 export const isBoard = (c: string): c is BoardCam => c.startsWith('top');
 /** `back`: unir la defensa (nunca, solo cuando te atacan, siempre). */
-export interface BoardShow { passes: boolean; back: 'no' | 'def' | 'si'; offside: boolean; allNames: boolean }
-export const SHOW0: BoardShow = { passes: true, back: 'def', offside: true, allNames: false };
+export interface BoardShow { passes: boolean; runs?: boolean; back: 'no' | 'def' | 'si'; offside: boolean; allNames: boolean }
+export const SHOW0: BoardShow = { passes: true, runs: false, back: 'def', offside: true, allNames: false };
 
 const L = 105, W = 68, STEP = 0.2;
 /** Metros que se pintan alrededor del césped (vallas y grada). */
@@ -34,7 +34,7 @@ interface Frame {
   off: number;
 }
 interface Act { kind: string; pid: number; n0: number; dx: number; dy: number; dur: number }
-interface Chip { x: number; y: number; v: number; head: number; ox: number; oy: number; run: number; rx: number; ry: number; trail: number[]; seen: boolean }
+interface Chip { x: number; y: number; v: number; head: number; ox: number; oy: number; run: number; rx: number; ry: number; seen: boolean; al: number }
 interface Trace { pts: number[]; shot: boolean; team: number; until: number; fl: object }
 
 const K = 7;
@@ -56,6 +56,10 @@ export class BoardView {
   private acts: Act[] = [];
   private lastAnimT: number[] = [];
   private chips: Chip[] = [];
+  /** Los que acaban de salir (cambio o roja): se van andando y se desvanecen fuera. */
+  private gone: { k: number; x: number; y: number; to: number; t: number }[] = [];
+  /** Gesto que se rotula en el campo (caño, bicicleta, pared…). */
+  private tag: { k: number; text: string; n: number } | null = null;
   private traces: Trace[] = [];
   private refs = [{ x: 44, y: 40 }, { x: 72, y: -1.4 }, { x: 33, y: 69.4 }];
   private bx = L / 2;
@@ -77,6 +81,8 @@ export class BoardView {
   private kits: [Kit, Kit, Kit, Kit];
   private net = [-99, -99];
   private offA = 0;
+  /** Lo alto que va el balón (0-1), suavizado. */
+  private high = 0;
   /** Fuera de juego que se está enseñando: dónde estaba la línea y quién la pasaba. */
   private offs: { x: number; pid: number; until: number; fl: object } | null = null;
   private backA = [0, 0];
@@ -115,21 +121,23 @@ export class BoardView {
     this.match = match;
     this.frames = [];
     this.acts = [];
+    this.gone = [];
+    this.tag = null;
     this.traces = [];
     this.mode = '';
     this.err = [0, 0];
     this.offs = null;
     this.net = [-99, -99];
     this.lastAnimT = match.P.map((p) => p.animT);
-    while (this.chips.length < match.P.length) this.chips.push({ x: 0, y: 0, v: 0, head: 0, ox: 0, oy: 0, run: 0, rx: 0, ry: 0, trail: [], seen: false });
-    for (const c of this.chips) { c.trail = []; c.run = 0; c.seen = false; c.ox = c.oy = 0; }
+    while (this.chips.length < match.P.length) this.chips.push({ x: 0, y: 0, v: 0, head: 0, ox: 0, oy: 0, run: 0, rx: 0, ry: 0, seen: false, al: 1 });
+    for (const c of this.chips) { c.run = 0; c.seen = false; c.al = 1; c.ox = c.oy = 0; }
     this.push();
     this.snap = true;
   }
 
   push() {
     const m = this.match, N = m.P.length;
-    while (this.chips.length < N) this.chips.push({ x: 0, y: 0, v: 0, head: 0, ox: 0, oy: 0, run: 0, rx: 0, ry: 0, trail: [], seen: false });
+    while (this.chips.length < N) this.chips.push({ x: 0, y: 0, v: 0, head: 0, ox: 0, oy: 0, run: 0, rx: 0, ry: 0, seen: false, al: 1 });
     const px = new Float32Array(N * K), on = new Uint8Array(N);
     const f = m.ball === 'flight' ? m.flight : null;
     for (const p of m.P) {
@@ -147,6 +155,7 @@ export class BoardView {
       n: m.stepN, px, on, ball: [m.bx, m.by, m.bz], state: m.ball, owner: m.owner, fl: f, ft: f ? f.t : 0,
       dead: m.ball === 'dead' && m.dead ? m.dead.kind : null, taker: m.dead?.taker ?? -1, danger: m.danger, poss: m.possTeam, off: m.absX(m.possTeam, m.offsideLine(m.possTeam)),
     });
+    if (m.flash && m.flash.n === m.stepN) { this.tag = { k: m.flash.pid, text: m.flash.text, n: m.stepN }; }
     if (this.frames.length > 40) this.frames.shift();
     if (this.acts.length > 40) this.acts = this.acts.filter((a) => a.n0 > m.stepN - 40);
   }
@@ -362,13 +371,19 @@ export class BoardView {
     const ez = (r: number) => (this.snap ? 1 : 1 - Math.exp(-real * r));
     for (let k = 0; k < a.on.length; k++) {
       const c = this.chips[k]!;
-      if (!(u < 0.5 ? a.on[k] : b.on[k])) { c.seen = false; c.trail = []; continue; }
+      if (!(u < 0.5 ? a.on[k] : b.on[k])) {
+        // sale por la línea más cercana, andando deprisa
+        if (c.seen && !this.snap) this.gone.push({ k, x: c.x, y: c.y, to: c.y < W / 2 ? -3.4 : W + 3.4, t: 0 });
+        c.seen = false;
+        continue;
+      }
       vis.push(k);
       const x = cr(k, 0), y = cr(k, 1);
       if (dt > 1e-4 && c.seen) {
         const v = Math.hypot(x - c.x, y - c.y) / dt;
-        if (v < 14) { c.v += (v - c.v) * Math.min(1, dt * 7); } else c.trail = [];
-      } else if (!c.seen) c.v = 0;
+        if (v < 14) c.v += (v - c.v) * Math.min(1, dt * 7);
+      } else if (!c.seen) { c.v = 0; c.al = this.snap ? 1 : 0; }
+      c.al += (1 - c.al) * (this.snap ? 1 : Math.min(1, real * 2.2));
       c.x = x;
       c.y = y;
       const want = Math.atan2(cr(k, 3), cr(k, 2));
@@ -402,9 +417,10 @@ export class BoardView {
     const own = a.state === 'owned' && b.state === 'owned' && a.owner === b.owner ? a.owner : -1;
     if (own >= 0) {
       const c = this.chips[own]!, r = this.radius() / this.s;
-      // conducción: toques cortos por delante de la chapa
-      const ph = (n * STEP * (1.1 + c.v * 0.16)) % 1;
-      const ahead = r + 0.35 + Math.min(1.1, c.v * 0.16) * 4 * ph * (1 - ph) * 0.8;
+      // conducción: pegado al borde de la chapa, un poco más lejos cuanto más corre
+      // (si la ha echado por delante —caño, autopase—, donde esté de verdad)
+      const lead = Math.max(0, Math.hypot(x - c.x, y - c.y) - 1);
+      const ahead = r + 0.25 + Math.min(0.55, c.v * 0.07) + lead;
       x = c.x + Math.cos(c.head) * ahead;
       y = c.y + Math.sin(c.head) * ahead;
       z = 0;
@@ -441,7 +457,7 @@ export class BoardView {
   }
 
   private radius() {
-    return Math.max(8, Math.min(this.cam === 'topzoom' ? 17 : 15.5, this.s * 1.46));
+    return Math.max(7.5, Math.min(this.cam === 'topzoom' ? 16 : 14.5, this.s * 1.32));
   }
   private moveCamera(dt: number, a: Frame) {
     const up = this.cam === 'topup', cam = this.cam === 'orbit' ? 'topfull' : this.cam;
@@ -503,6 +519,12 @@ export class BoardView {
         const back = vis.filter((k) => m.P[k]!.team === t && ['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(m.P[k]!.pos)).map((k) => this.chips[k]!).sort((p, q) => p.y - q.y);
         if (back.length > 2) path(back.map((c) => [c.x, c.y]), Math.max(1.6, s * 0.34), col(t), (t === def ? 0.5 : 0.24) * this.backA[t]!);
       }
+      /* --- marcaje al hombre de los tuyos: un hilo fino entre los dos --- */
+      const w = m.man[this.opts.me];
+      if (w && live && this.show.back !== 'no' && a.poss !== this.opts.me && a.on[w.by] && a.on[w.to]) {
+        const p = this.chips[w.by]!, q = this.chips[w.to]!;
+        if (Math.hypot(p.x - q.x, p.y - q.y) < 14) path([[p.x + p.ox, p.y + p.oy], [q.x + q.ox, q.y + q.oy]], 1.8, '#ffd866', 0.7, [3, 4]);
+      }
       /* --- fuera de juego: solo si el pase va a uno que está adelantado --- */
       const F = a.fl;
       if (F && F.outcome === 'offside' && F.to >= 0 && this.offs?.fl !== F) this.offs = { x: a.off, pid: F.to, until: this.time + 2.6, fl: F };
@@ -521,7 +543,7 @@ export class BoardView {
     }
 
     /* --- desmarques --- */
-    if (this.show.passes) for (const k of vis) {
+    if (this.show.runs) for (const k of vis) {
       const c = this.chips[k]!;
       if (c.run < 0.04) continue;
       const dx = c.rx - c.x, dy = c.ry - c.y, d = Math.hypot(dx, dy);
@@ -541,27 +563,7 @@ export class BoardView {
       g.globalAlpha = 1;
     }
 
-    /* --- estela de quien esprinta --- */
-    for (const k of vis) {
-      const c = this.chips[k]!;
-      if (dt > 0) { c.trail.push(c.x, c.y, this.time); }
-      while (c.trail.length && (this.time - c.trail[2]! > 0.55 || c.trail.length > 150)) c.trail.splice(0, 3);
-      const f = Math.min(1, Math.max(0, (c.v - 4.8) / 2));
-      if (f < 0.05 || c.trail.length < 9) continue;
-      const kc = col(m.P[k]!.team);
-      for (let j = 0; j + 5 < c.trail.length; j += 6) {
-        const q = j / c.trail.length;
-        g.globalAlpha = 0.3 * q * f;
-        g.fillStyle = kc;
-        g.beginPath();
-        g.arc(X(c.trail[j]!, c.trail[j + 1]!), Y(c.trail[j]!, c.trail[j + 1]!), R * (0.35 + 0.5 * q), 0, 7);
-        g.fill();
-      }
-      g.globalAlpha = 1;
-    }
-
     /* --- pase o tiro en marcha: por dónde va y adónde --- */
-    const lift = (z: number) => Math.min(z, 14) * s * 0.55;
     if (this.show.passes && this.cam !== 'orbit') {
       if (a.fl && a.fl.kind !== 'clear') {
         let t = this.traces[this.traces.length - 1];
@@ -584,8 +586,8 @@ export class BoardView {
           g.globalAlpha = al * (0.12 + 0.6 * q);
           g.lineWidth = (t.shot ? 3.4 : 2.2) * (0.5 + 0.5 * q);
           g.beginPath();
-          g.moveTo(X(t.pts[j]!, t.pts[j + 1]!), Y(t.pts[j]!, t.pts[j + 1]!) - lift(t.pts[j + 2]!));
-          g.lineTo(X(t.pts[j + 3]!, t.pts[j + 4]!), Y(t.pts[j + 3]!, t.pts[j + 4]!) - lift(t.pts[j + 5]!));
+          g.moveTo(X(t.pts[j]!, t.pts[j + 1]!), Y(t.pts[j]!, t.pts[j + 1]!));
+          g.lineTo(X(t.pts[j + 3]!, t.pts[j + 4]!), Y(t.pts[j + 3]!, t.pts[j + 4]!));
           g.stroke();
         }
         g.globalAlpha = 1;
@@ -618,9 +620,37 @@ export class BoardView {
     }
     const ease = snap ? 1 : 1 - Math.exp(-Math.max(dt, 0) * 6);
     vis.forEach((k, i) => { const c = this.chips[k]!; c.ox += (tx[i]! - c.ox) * ease; c.oy += (ty[i]! - c.oy) * ease; });
+    this.gone = this.gone.filter((q) => {
+      q.t += dt;
+      const d = q.to - q.y;
+      q.y += Math.sign(d) * Math.min(Math.abs(d), 4.6 * dt);
+      const al = Math.min(1, Math.abs(q.to - q.y) / 2.4);
+      const c = this.chips[q.k]!;
+      c.x = q.x; c.y = q.y; c.ox = c.oy = 0; c.al = al; c.head = d > 0 ? Math.PI / 2 : -Math.PI / 2;
+      if (al > 0.02) this.chip(q.k, R, n);
+      return al > 0.02 && q.t < 14;
+    });
     const order = vis.slice().sort((p, q) => (p === this.owner ? 1 : 0) - (q === this.owner ? 1 : 0) || this.chips[p]!.y - this.chips[q]!.y);
     for (const k of order) this.chip(k, R, n);
-    this.ball(R, lift(this.bz));
+    this.ball(R, real);
+
+    /* --- el gesto, con su nombre: caño, bicicleta, pared… --- */
+    if (this.tag && this.tag.k >= 0 && this.labels && this.cam !== 'orbit') {
+      const t = (n - this.tag.n) * STEP, c = this.chips[this.tag.k]!;
+      if (t > 1.2 || !c.seen) { if (t > 1.2) this.tag = null; } else if (t > 0) {
+        const al = Math.min(1, t / 0.12, (1.2 - t) / 0.3), x = X(c.x + c.ox, c.y + c.oy), y = Y(c.x + c.ox, c.y + c.oy) - R - 10 - Math.min(1, t / 0.2) * 6;
+        g.font = `700 12px ${FONT}`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        const w = g.measureText(this.tag.text).width / 2 + 5;
+        g.globalAlpha = al;
+        g.fillStyle = m.P[this.tag.k]!.team === this.opts.me ? '#b7ee4e' : '#ffd866';
+        g.beginPath(); g.roundRect(x - w, y - 8, w * 2, 16, 8); g.fill();
+        g.fillStyle = '#11190a';
+        g.fillText(this.tag.text, x, y + 0.5);
+        g.globalAlpha = 1;
+      }
+    }
 
     /* --- nombres --- */
     if (this.labels || this.show.allNames) {
@@ -633,7 +663,7 @@ export class BoardView {
         if (!own && !this.show.allNames) continue;
         const c = this.chips[k]!, x = X(c.x + c.ox, c.y + c.oy), y = Y(c.x + c.ox, c.y + c.oy) + R + 2.5;
         const t = m.P[k]!.info.short.replace(/^[A-ZÁÉÍÓÚÑ]\.\s*/u, '');
-        g.font = `${own ? 700 : 600} ${own ? 13.5 : 10.5}px ${FONT}`;
+        g.font = `${own ? 700 : 600} ${own ? 12.5 : 10.5}px ${FONT}`;
         const tw = g.measureText(t).width / 2 + 1, th = own ? 13 : 10;
         if (!own && boxes.some((q) => x - tw < q[2] && x + tw > q[0] && y < q[3] && y + th > q[1])) continue;
         boxes.push([x - tw, y, x + tw, y + th]);
@@ -688,26 +718,18 @@ export class BoardView {
       if (a.kind === 'fall') down = Math.max(down, t < 0.15 ? t / 0.15 : t < Math.max(1.4, a.dur * STEP) ? 1 : 0);
       if (a.kind === 'celebrate' && t < a.dur * STEP) party = 1;
     }
-    if (party) jump = Math.max(jump, Math.abs(Math.sin(this.time * 7 + k)) * 0.55);
+    if (party) jump = Math.max(jump, 0.35);
     const wx = c.x + c.ox + lx, wy = c.y + c.oy + ly;
-    const x = this.X(wx, wy), y = this.Y(wx, wy) - jump * R * 0.75;
-    const z = 1 + jump * 0.14;
+    const x = this.X(wx, wy), y = this.Y(wx, wy);
+    const z = 1 + jump * 0.12;
+    if (c.al < 0.98) { g.save(); g.globalAlpha = c.al; const sp = this.sprite(k, R), q = (sp.width / this.dpr) * (R / Math.ceil(R)); g.drawImage(sp, x - q / 2, y - q / 2, q, q); g.restore(); return; }
     // sombra
     g.fillStyle = 'rgba(0,0,0,0.30)';
     g.beginPath();
-    g.ellipse(x + 1.5 + jump * 4, y + 2.5 + jump * R * 0.95, R, R * 0.96, 0, 0, 7);
+    g.ellipse(x + 1.5 + jump * 2, y + 2.5 + jump * 3, R, R * 0.96, 0, 0, 7);
     g.fill();
     // hacia dónde mira
     const an = up ? c.head - Math.PI / 2 : c.head;
-    const own = k === this.owner && this.cam !== 'orbit';
-    const mine = p.team === this.opts.me;
-    if (own) {
-      g.strokeStyle = mine ? '#ffffff' : '#ff8d7c';
-      g.lineWidth = 2;
-      g.globalAlpha = 0.9;
-      g.beginPath(); g.arc(x, y, R + 4, 0, 7); g.stroke();
-      g.globalAlpha = 1;
-    }
     g.save();
     g.translate(x, y);
     g.rotate(an);
@@ -721,29 +743,32 @@ export class BoardView {
     g.drawImage(sp, -q / 2, -q / 2, q, q);
     g.globalAlpha = 1;
     if (p.yellow > 0 && !p.sentOff) { g.fillStyle = '#ffd400'; g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 0.8; g.fillRect(R * 0.55, -R * 1.12, R * 0.42, R * 0.6); g.strokeRect(R * 0.55, -R * 1.12, R * 0.42, R * 0.6); }
-    if (p.injured || down > 0.9) { g.fillStyle = '#ffffff'; g.beginPath(); g.arc(-R * 0.75, -R * 0.8, R * 0.38, 0, 7); g.fill(); g.fillStyle = '#d8232f'; g.fillRect(-R * 0.75 - R * 0.24, -R * 0.8 - R * 0.08, R * 0.48, R * 0.16); g.fillRect(-R * 0.75 - R * 0.08, -R * 0.8 - R * 0.24, R * 0.16, R * 0.48); }
+    // la cruz, solo si de verdad se ha lesionado (una entrada no lo es)
+    if (p.injured) { g.fillStyle = '#ffffff'; g.beginPath(); g.arc(-R * 0.75, -R * 0.8, R * 0.38, 0, 7); g.fill(); g.fillStyle = '#d8232f'; g.fillRect(-R * 0.75 - R * 0.24, -R * 0.8 - R * 0.08, R * 0.48, R * 0.16); g.fillRect(-R * 0.75 - R * 0.08, -R * 0.8 - R * 0.24, R * 0.16, R * 0.48); }
     g.restore();
   }
 
-  /** El balón sube y crece con la altura; la sombra se queda en el césped. */
-  private ball(R: number, lift: number) {
-    const g = this.g, r = Math.max(3.6, R * 0.36) * (1 + Math.min(12, this.bz) * 0.06);
-    const x = this.X(this.bx, this.by), y = this.Y(this.bx, this.by);
+  /** Balón plano: siempre sobre el césped. Si va por alto, solo se ve algo más grande y con la sombra más separada. */
+  private ball(R: number, real: number) {
     if (this.cam === 'orbit') return;
-    g.fillStyle = `rgba(0,0,0,${0.4 / (1 + this.bz * 0.12)})`;
+    const up = this.mode === 'flight' ? Math.min(1, Math.max(0, this.bz - 0.8) / 6) : 0;
+    this.high += (up - this.high) * (this.snap ? 1 : 1 - Math.exp(-real * 7));
+    const g = this.g, r = Math.max(3.5, R * 0.36) * (1 + this.high * 0.34);
+    const x = this.X(this.bx, this.by), y = this.Y(this.bx, this.by), d = 1 + this.high * 5;
+    g.fillStyle = `rgba(0,0,0,${0.38 - this.high * 0.16})`;
     g.beginPath();
-    g.ellipse(x + 1 + lift * 0.25, y + 1.8, r, r * 0.86, 0, 0, 7);
+    g.arc(x + d, y + d * 1.2, r * 0.98, 0, 7);
     g.fill();
     g.fillStyle = '#ffffff';
     g.strokeStyle = '#0c1210';
     g.lineWidth = 1.3;
     g.beginPath();
-    g.arc(x, y - lift, r, 0, 7);
+    g.arc(x, y, r, 0, 7);
     g.fill();
     g.stroke();
-    // un par de paneles que giran al rodar
-    const a = (this.bx + this.by) * 1.4;
     g.fillStyle = '#1b2430';
-    for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(x + Math.cos(a + i * 2.1) * r * 0.55, y - lift + Math.sin(a + i * 2.1) * r * 0.55, r * 0.24, 0, 7); g.fill(); }
+    g.beginPath();
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i * Math.PI * 2) / 5, px = x + Math.cos(a) * r * 0.42, py = y + Math.sin(a) * r * 0.42; if (i) g.lineTo(px, py); else g.moveTo(px, py); }
+    g.fill();
   }
 }

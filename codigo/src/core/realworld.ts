@@ -15,6 +15,7 @@ import { type Db, getSetting, setSetting, transaction } from './schema';
 import { fillSquad } from './season';
 import { START_YEAR, assignShirts, buildFixtures, insertPlayer, wageBudgetFor, wipeWorld } from './world';
 import { buildEurope } from './europe';
+import { storeXIs } from './realxi';
 import { countryEs, leagueBaseName, setWorld, worldFor } from './worldcfg';
 
 /* ---------------- formato del archivo ---------------- */
@@ -76,6 +77,9 @@ export interface SqPlayer {
   playstyles?: string[];
   playstylesPlus?: string[];
   wr?: string;
+  personality?: string;
+  temper?: string;
+  clause?: number | null;
 }
 export interface SquadsFile {
   format: 'futsim-squads';
@@ -342,7 +346,7 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
 
     // jugadores
     const levelOf = new Map(clubs.map((c) => [dbClub.get(c.id)!, c.ovr ?? 65]));
-    const cols = ['name', 'short', 'birth_year', 'nationality', 'height', 'weight', 'foot', 'weak_foot', 'skill_moves', 'positions', 'ovr', 'pot', 'value', 'wage', 'contract_end', 'club_id', 'shirt', 'origin', 'source', 'ext_id', 'face', 'styles', 'roles', 'loan_from', 'loan_ext', 'work_rate', ...ATTR_KEYS];
+    const cols = ['name', 'short', 'birth_year', 'nationality', 'height', 'weight', 'foot', 'weak_foot', 'skill_moves', 'positions', 'ovr', 'pot', 'value', 'wage', 'contract_end', 'club_id', 'shirt', 'origin', 'source', 'ext_id', 'face', 'styles', 'roles', 'loan_from', 'loan_ext', 'work_rate', 'persona', ...ATTR_KEYS];
     const ins = db.prepare(`INSERT INTO player (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
     const seen = new Set<number>();
     const prng = new Rng(seed ^ 0x9e37);
@@ -372,13 +376,14 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
       }
       ins.run([
         full, short, S - age, nationCode(p.nationality ?? p.nation), p.height ?? 180, p.weight ?? 75, foot, p.wf ?? 3, p.sm ?? 2,
-        positions.join(','), ovr, Math.max(ovr, p.pot ?? ovr), p.value ?? 0, wage, Math.max(S, p.until ?? S + 2), clubId, p.number ?? null, 'real', d.source ?? 'archivo', String(p.id),
+        positions.join(','), ovr, Math.max(ovr, p.pot ?? ovr), p.value ?? 0, wage, Math.max(S, (p.until ?? S + 3) - 1), clubId, p.number ?? null, 'real', d.source ?? 'archivo', String(p.id),
         Math.floor(prng.next() * 1e9), styles.length ? JSON.stringify(styles) : null, p.roles?.length ? JSON.stringify(p.roles) : null,
-        here != null && owner != null && owner !== here ? owner : loanExt ? owner : null, loanExt, p.wr ?? null, ...ATTR_KEYS.map((k) => attrs[k]),
+        here != null && owner != null && owner !== here ? owner : loanExt ? owner : null, loanExt, p.wr ?? null, [p.personality, p.temper].filter(Boolean).join('|') || null, ...ATTR_KEYS.map((k) => attrs[k]),
       ]);
       nPlayers++;
     }
     ins.finalize();
+    storeXIs(db, clubs);
     // valores de mercado que falten
     db.exec("UPDATE player SET value = 10000 WHERE value IS NULL OR value <= 0");
 

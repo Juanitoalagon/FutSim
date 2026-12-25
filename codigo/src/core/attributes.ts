@@ -95,7 +95,7 @@ export const POS_ORDER: Record<Pos, number> = {
 
 type W = Partial<Record<AttrKey, number>>;
 /** Pesos de la media por posición (parecidos a los de EA). */
-const WEIGHTS: Record<Pos, W> = {
+export const WEIGHTS: Record<Pos, W> = {
   GK: { gk_diving: 21, gk_handling: 21, gk_positioning: 21, gk_reflexes: 21, reactions: 11, gk_kicking: 5 },
   CB: { def_awareness: 14, standing_tackle: 17, sliding_tackle: 13, heading: 10, strength: 10, interceptions: 13, aggression: 7, reactions: 5, short_passing: 5, ball_control: 4, jumping: 3, sprint_speed: 2 },
   LB: { sliding_tackle: 14, standing_tackle: 11, interceptions: 12, def_awareness: 8, stamina: 8, reactions: 8, crossing: 9, heading: 4, ball_control: 7, short_passing: 7, sprint_speed: 7, acceleration: 5 },

@@ -8,11 +8,17 @@ import {
   type FixtureRow, type MatchJob, afterMatchDay, dailyUpdate, drive, endSeason, getClub, getUniverse, isKnockout, isNeutral, nextEventDay, playDayG, readyTactic, resultNews, saveResult,
   kitsOf, seasonFinished, suggestTactic, teamsFor, userFixtureOn, clubPlayers, toSquad,
 } from './season';
-import type { Tactic } from './tactics';
+import { TAKERS, type Tactic } from './tactics';
 import { fillShirts, createUniverse, dayLabel, SEASON_END_DAY } from './world';
 import { getWorld } from './worldcfg';
 import { euroFinalPlace, isEuro, legInfo } from './europe';
 import { coachOf, coachOverall, ensureCoaches } from './coach';
+import { ensureAcademy } from './career';
+import { closingDay, markSurplus } from './market';
+import { type GamePlan, gamePlan, scout } from './plan';
+import { profile } from './fit';
+import { extRule, habitPrefer, habitual } from './season';
+import { mixSeed } from './rng';
 
 type Gen<T> = Generator<MatchJob[], T, MatchResult[]>;
 
@@ -31,6 +37,8 @@ export function chooseClub(db: Db, clubId: number) {
     const assistant = co ? { name: co.name, quality: Math.max(1, Math.round(coachOverall(co) / 20)) } : { name: makeName(rng, 'ES', new Set()), quality: rng.int(3, 5) };
     db.exec('UPDATE club SET assistant = ?, tactic = ? WHERE id = ?', [JSON.stringify(assistant), JSON.stringify(suggestTactic(db, clubId)), clubId]);
     const c = getClub(db, clubId);
+    ensureAcademy(db);
+    if (!getSetting(db, 'surplus0')) { markSurplus(db, new Rng(mixSeed(u.seed, 31337)), clubId); setSetting(db, 'surplus0', '1'); }
     addNews(db, 'bienvenida', `Bienvenido al ${c.name}`, `Soy ${assistant.name}, tu entrenador. He preparado un once y una táctica según la plantilla; puedes cambiarlo todo en Táctica. Antes de cada partido te dejaré un informe del rival. Si quieres otro entrenador, en Club › Entrenador tienes el mercado de técnicos.`);
     bumpRevision(db);
   });
@@ -38,7 +46,7 @@ export function chooseClub(db: Db, clubId: number) {
 
 export type AdvanceMode = 'day' | 'match' | 'week';
 export interface AdvanceResult {
-  stop: 'match' | 'day' | 'season' | 'week';
+  stop: 'match' | 'day' | 'season' | 'week' | 'market';
   fixtureId?: number;
   played: number;
   date: string;
@@ -69,6 +77,13 @@ export function* advanceG(db: Db, mode: AdvanceMode, onProgress?: (msg: string) 
       return done('week', to);
     }
     const mine = userFixtureOn(db, u, next);
+    // último día de mercado: se para una vez para que puedas cerrar algo
+    const last = closingDay(u.day);
+    if (last !== null && next > last && u.user_club_id && getSetting(db, 'market_stop') !== `${u.season}-${last}`) {
+      setSetting(db, 'market_stop', `${u.season}-${last}`);
+      if (last > u.day) passDays(db, u.day, last);
+      return done('market', last);
+    }
     if (next > u.day) passDays(db, u.day, next);
     if (mine) return done('match', next, { fixtureId: mine.id });
     onProgress?.(`Jugando ${dayLabel(u.season, next, true)}…`);
@@ -168,11 +183,24 @@ export function saveTactic(db: Db, t: Tactic) {
   db.exec('UPDATE club SET tactic = ? WHERE id = ?', [JSON.stringify(t), u.user_club_id]);
 }
 
+/** El próximo rival, tal y como lo ve tu entrenador (para enseñar cómo encaja lo que toques). */
+function nextRival(db: Db, squad: ReturnType<typeof toSquad>[], mine: Tactic) {
+  const u = getUniverse(db)!, me = u.user_club_id!, f = nextMine(db);
+  if (!f) return null;
+  const rid = f.home_id === me ? f.away_id : f.home_id, co = coachOf(db, me);
+  const theirs = readyTactic(db, rid, getClub(db, me).level, false, f.comp_id);
+  const prof = profile(theirs.tactic, theirs.squad.map(toSquad)), seed = planSeed(f, co?.id);
+  return { name: getClub(db, rid).name, prof, hidden: [...scout(profile(mine, squad), prof, co?.tactics ?? 60, seed).blind] };
+}
+const nextMine = (db: Db) => { const u = getUniverse(db)!; return db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND played = 0 AND (home_id = ? OR away_id = ?) ORDER BY day LIMIT 1', [u.season, u.user_club_id, u.user_club_id])[0]; };
+const planSeed = (f: FixtureRow, coach?: number) => f.seed + 77 + (coach ?? 0);
+
 export function tacticScreen(db: Db) {
   const u = getUniverse(db)!;
   const r = readyTactic(db, u.user_club_id!, undefined, true);
   const rows = clubPlayers(db, u.user_club_id!);
   return {
+    rival: nextRival(db, rows.map(toSquad), r.tactic),
     tactic: r.tactic,
     kit: kitsOf(getClub(db, u.user_club_id!)).home,
     changes: r.changes,
@@ -192,11 +220,29 @@ export function nextSeason(db: Db): string[] {
       const here = new Set(clubPlayers(db, u.user_club_id).map((p) => p.id));
       for (const s of t.slots) if (s.pid !== null && !here.has(s.pid)) s.pid = null;
       t.bench = t.bench.filter((id) => here.has(id));
-      for (const k of ['pk', 'fk', 'ck'] as const) if (t.takers[k] !== null && !here.has(t.takers[k]!)) t.takers[k] = null;
+      for (const k of TAKERS) if (t.takers[k] != null && !here.has(t.takers[k]!)) t.takers[k] = null;
       saveTactic(db, t);
     } else saveTactic(db, suggestTactic(db, u.user_club_id));
   }
   return notes;
+}
+
+/**
+ * El entrenador prepara tu próximo partido: estudia al rival y propone dibujo, once, estilo e instrucciones. No se
+ * guarda hasta que lo aceptas. Tiene en cuenta el cansancio de los tuyos.
+ */
+export function coachPlan(db: Db): (GamePlan & { rival: string; coach: { name: string; tactics: number }; before: string }) | null {
+  const u = getUniverse(db)!, me = u.user_club_id!;
+  const f = nextMine(db);
+  if (!f) return null;
+  const rid = f.home_id === me ? f.away_id : f.home_id, mc = getClub(db, me), rc = getClub(db, rid), co = coachOf(db, me);
+  const mine = readyTactic(db, me, rc.level, true, f.comp_id), theirs = readyTactic(db, rid, mc.level, false, f.comp_id);
+  const { max, isExt } = extRule(db, mc, f.comp_id);
+  const usual = habitual(mc, mine.squad);
+  const p = gamePlan(mine.tactic, mine.squad.map(toSquad), theirs.tactic, theirs.squad.map(toSquad), {
+    coach: co?.tactics ?? 60, home: f.home_id === me && !isNeutral(f), levels: [mc.level, rc.level], seed: planSeed(f, co?.id), maxExt: max, isExt, prefer: (slots) => habitPrefer(usual, slots as never),
+  });
+  return { ...p, rival: rc.name, coach: { name: co?.name ?? 'Tu entrenador', tactics: co?.tactics ?? 60 }, before: mine.tactic.formation };
 }
 
 export function setDelegate(db: Db, v: string) {
