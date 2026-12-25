@@ -25,7 +25,7 @@ await page.waitForTimeout(1500);
 await page.screenshot({ path: 'shots/81-once-apaisado.jpg', type: 'jpeg' });
 await page.waitForTimeout(26000);
 await page.screenshot({ path: 'shots/82-directo-apaisado.jpg', type: 'jpeg' });
-await page.locator('.chg').tap(); await page.waitForTimeout(1500);
+await page.locator('.chg:not(.pl)').tap(); await page.waitForTimeout(1500);
 await page.screenshot({ path: 'shots/83-cambios-apaisado.jpg', type: 'jpeg' });
 console.log(errs.join('\n') || 'sin errores');
 await browser.close();

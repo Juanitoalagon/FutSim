@@ -67,7 +67,7 @@ await page.waitForTimeout(6000);
 await shot('62-directo');
 await page.waitForTimeout(8000);
 await shot('63-directo');
-await page.locator('.chg').tap();
+await page.locator('.chg:not(.pl)').tap();
 await page.locator('.sheet .lchip').first().waitFor();
 await page.waitForTimeout(400);
 await shot('64-cambios');

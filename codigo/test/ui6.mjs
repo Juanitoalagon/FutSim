@@ -43,7 +43,7 @@ const y0 = await page.evaluate(() => window.scrollY);
 await page.locator('table tbody tr').nth(14).tap();
 await page.locator('.back').waitFor();
 await page.waitForTimeout(300);
-await page.getByRole('button', { name: 'Ceder' }).click();
+await page.getByRole('button', { name: 'Vender o ceder' }).click(); await page.getByRole('button', { name: /^Ceder/ }).click();
 await page.locator('.modal-card').waitFor();
 await page.waitForTimeout(300);
 await shot('83-ceder');
@@ -55,7 +55,7 @@ await page.waitForTimeout(500);
 ok('volver cierra la ficha', (await page.locator('.back').count()) === 0);
 ok('y recupera la altura', Math.abs((await page.evaluate(() => window.scrollY)) - y0) < 40 && y0 > 0);
 await page.locator('table tbody tr').nth(22).tap();
-await page.getByRole('button', { name: 'Ceder' }).click();
+await page.getByRole('button', { name: 'Vender o ceder' }).click(); await page.getByRole('button', { name: /^Ceder/ }).click();
 if (await page.locator('.loanbtn').count()) { await page.locator('.loanbtn').first().click(); await page.locator('.toast').waitFor(); console.log(await page.locator('.toast').textContent()); await page.waitForTimeout(300); await shot('84-cedido'); }
 await nav('Inicio');
 await page.waitForTimeout(200);

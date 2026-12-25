@@ -52,7 +52,7 @@ await page.locator('[aria-label="Ajustes del partido"]').tap(); await page.waitF
 await page.locator('.gearback').tap({ position: { x: 10, y: 10 } });
 await page.locator('.spd button').nth(2).tap(); await page.waitForTimeout(6000); console.log('minuto', await clk()); await shot('d6-x4');
 // equipo
-await page.locator('.chg').tap(); await page.locator('.sheet').waitFor(); await page.waitForTimeout(400); await shot('e1-equipo');
+await page.locator('.chg:not(.pl)').tap(); await page.locator('.sheet').waitFor(); await page.waitForTimeout(400); await shot('e1-equipo');
 await page.locator('.sheet .lchip').nth(9).tap(); await page.waitForTimeout(300); await shot('e2-rol');
 await page.locator('.sheet .rolescroll button').nth(1).tap();
 await page.locator('.sheet .bcard:not(.off)').nth(2).tap(); await page.waitForTimeout(300);
