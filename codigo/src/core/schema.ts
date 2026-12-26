@@ -4,9 +4,9 @@ import { ATTR_KEYS } from './attributes';
  * Esquema de la base de datos y migraciones numeradas.
  * Regla: nunca se edita una migración ya publicada; se añade otra al final.
  */
-export const APP_VERSION = '2.2.0';
+export const APP_VERSION = '2.4.0';
 export const FORMAT_VERSION = 1;
-export const ENGINE_VERSION = '2.2.0';
+export const ENGINE_VERSION = '2.3.0';
 
 export interface Stmt {
   run(bind: unknown[]): void;
@@ -191,6 +191,20 @@ export const MIGRATIONS: { version: number; name: string; sql: string }[] = [
       ALTER TABLE offer ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
       CREATE TABLE nego (kind TEXT NOT NULL, player_id INTEGER NOT NULL, season INTEGER NOT NULL, day INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (kind, player_id));
       CREATE TABLE f7 (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, day INTEGER NOT NULL, data TEXT NOT NULL);
+    `,
+  },
+  {
+    version: 6,
+    name: 'versión 2.3: selecciones, dorsales a mano y porterías a cero en el histórico',
+    sql: `
+      ALTER TABLE player ADD COLUMN shirt_lock INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE pseason ADD COLUMN cs INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE nfix (id INTEGER PRIMARY KEY, season INTEGER NOT NULL, comp TEXT NOT NULL, round INTEGER NOT NULL, grp TEXT, label TEXT, day INTEGER NOT NULL, h TEXT NOT NULL, a TEXT NOT NULL,
+        hg INTEGER, ag INTEGER, hp INTEGER, ap INTEGER, played INTEGER NOT NULL DEFAULT 0, neutral INTEGER NOT NULL DEFAULT 0, seed INTEGER NOT NULL, goals TEXT);
+      CREATE INDEX nfix_day ON nfix(season, day);
+      CREATE INDEX nfix_comp ON nfix(season, comp);
+      CREATE TABLE nstat (player_id INTEGER NOT NULL, season INTEGER NOT NULL, comp TEXT NOT NULL, nat TEXT NOT NULL, gp INTEGER NOT NULL, goals INTEGER NOT NULL, assists INTEGER NOT NULL, cs INTEGER NOT NULL,
+        PRIMARY KEY (player_id, season, comp)) WITHOUT ROWID;
     `,
   },
 ];

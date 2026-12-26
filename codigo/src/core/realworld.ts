@@ -10,11 +10,14 @@ import { type CoachStyle, coachOverall, coachWage, genCoachRatings, insertCoach,
 import { genPlayer, genSquad, marketWage } from './generate';
 import { nationCode, norm } from './importer';
 import { knownKit, mendName } from './kitfix';
+import { expandWorld, setValues, type ExtraFile } from './expand';
 import { Rng } from './rng';
 import { type Db, getSetting, setSetting, transaction } from './schema';
 import { fillSquad } from './season';
 import { START_YEAR, assignShirts, buildFixtures, insertPlayer, wageBudgetFor, wipeWorld } from './world';
 import { buildEurope } from './europe';
+import { buildNations } from './nations';
+import { buildCups } from './cups';
 import { storeXIs } from './realxi';
 import { countryEs, leagueBaseName, setWorld, worldFor } from './worldcfg';
 
@@ -215,6 +218,10 @@ export function attrsFromEa(raw: Record<string, number>, ovr: number, pos: Pos, 
 }
 
 /* ---------------- colores ---------------- */
+export const kitsOfFile = (c: SqClub): { home: Kit; away: Kit } => ({
+  home: knownKit(c.name) ?? kitFrom(c.kits?.home, c.kitRgb) ?? { shirt: '#dddddd', shirt2: '#333333', shorts: '#333333', socks: '#dddddd', pattern: 'solid' },
+  away: kitFrom(c.kits?.away ?? c.kits?.third, null) ?? { shirt: '#222222', shirt2: '#eeeeee', shorts: '#222222', socks: '#222222', pattern: 'solid' },
+});
 const hexRgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
 const rgbHex = (r: number[]) => '#' + r.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 const dist = (a: number[], b: number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
@@ -239,7 +246,7 @@ function kitFrom(colors: SqKit[] | null | undefined, primary?: number[] | null):
 
 /* ---------------- nombres cortos ---------------- */
 const STOP = new Set(['fc', 'cf', 'cd', 'sd', 'ud', 'rcd', 'rc', 'afc', 'sc', 'as', 'ss', 'us', 'ac', 'sv', 'vfb', 'vfl', 'tsg', 'fk', 'sk', 'if', 'bk', 'ca', 'club', 'de', 'del', 'la', 'el', 'real', 'deportivo', 'sporting', 'olympique', 'stade', 'racing', 'athletic', 'atletico', '1', 'borussia', 'internacional', 'united', 'city']);
-function shortCode(name: string, used: Set<string>): string {
+export function shortCode(name: string, used: Set<string>): string {
   const words = norm(name).split(' ').filter(Boolean);
   const main = words.filter((w) => !STOP.has(w) && !/^\d/.test(w));
   const base = (main[0] ?? words[words.length - 1] ?? 'CLB').toUpperCase();
@@ -263,15 +270,58 @@ function matchDef(defs: ClubDef[], name: string): ClubDef | null {
 
 const ALLOWED: Pos[] = ['GK', 'CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST', 'CF'];
 
+/** Escribe jugadores de un archivo de plantillas. `add` devuelve si hubo que estimar sus atributos. */
+export function playerWriter(db: Db, S: number, seed: number, source: string) {
+  const cols = ['name', 'short', 'birth_year', 'nationality', 'height', 'weight', 'foot', 'weak_foot', 'skill_moves', 'positions', 'ovr', 'pot', 'value', 'wage', 'contract_end', 'club_id', 'shirt', 'origin', 'source', 'ext_id', 'face', 'styles', 'roles', 'loan_from', 'loan_ext', 'work_rate', 'persona', ...ATTR_KEYS];
+  const ins = db.prepare(`INSERT INTO player (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+  const prng = new Rng(seed ^ 0x9e37);
+  return {
+    add(p: SqPlayer, here: number | null, owner: number | null, level: number): boolean {
+      const positions = [...new Set((p.pos ?? []).map((x) => toPos(x)).filter((x): x is Pos => !!x && ALLOWED.includes(x)))];
+      if (!positions.length) positions.push('CM');
+      const ovr = Math.max(40, Math.min(99, Math.round(p.ovr || 60)));
+      const { attrs, estimated } = attrsFromEa(p.attrs, ovr, positions[0]!, prng);
+      const age = p.age ?? 25;
+      const loanExt = here == null && owner != null ? p.club ?? 'otro club' : null;
+      const styles = [...(p.playstylesPlus ?? []).map((x) => x + '+'), ...(p.playstyles ?? [])];
+      const foot: Foot = (p.foot ?? 'Right').toLowerCase().startsWith('l') ? 'I' : 'D';
+      const wage = p.wage ? Math.round((p.wage * 52) / 1e3) * 1e3 : marketWage(ovr, age, level);
+      // la web da «Nombre completo | Conocido como» o, si no hay apodo, «Nombre | Apellido»
+      let full = p.full && p.full.length <= 40 ? p.full : p.name;
+      let short = p.name;
+      if (p.full && !p.full.includes(' ') && !p.name.split(' ').includes(p.full)) {
+        full = `${p.full} ${p.name}`;
+        short = p.name;
+      }
+      const tall = p.height ?? (positions[0] === 'GK' ? 190 : positions[0] === 'CB' ? 187 : positions[0] === 'ST' ? 184 : 179) + Math.round((prng.next() - 0.5) * 10);
+      ins.run([
+        full, short, S - age, nationCode(p.nationality ?? p.nation), tall, p.weight ?? tall - 106, foot, p.wf ?? 3, p.sm ?? 2,
+        positions.join(','), ovr, Math.max(ovr, p.pot ?? ovr), p.value ?? 0, wage, Math.max(S, (p.until ?? S + 3) - 1), here ?? owner, p.number ?? null, 'real', source, String(p.id),
+        Math.floor(prng.next() * 1e9), styles.length ? JSON.stringify(styles) : null, p.roles?.length ? JSON.stringify(p.roles) : null,
+        here != null && owner != null && owner !== here ? owner : loanExt ? owner : null, loanExt, p.wr ?? null, [p.personality, p.temper].filter(Boolean).join('|') || null, ...ATTR_KEYS.map((k) => attrs[k]),
+      ]);
+      return estimated;
+    },
+    end: () => ins.finalize(),
+  };
+}
+
+/** Las ligas completas del archivo adicional entran con las del principal. */
+export function withLeagues(base: SquadsFile, x: ExtraFile): SquadsFile {
+  const have = new Set(base.clubs.map((c) => c.id)), clubs = x.clubs.filter((c) => c.set === 'liga' && !have.has(c.id)), ids = new Set(clubs.map((c) => c.id)), known = new Set(base.players.map((p) => p.id));
+  return { ...base, clubs: [...base.clubs, ...clubs], players: [...base.players, ...x.players.filter((p) => p.clubId != null && ids.has(p.clubId) && !known.has(p.id))] };
+}
+
 /* ---------------- creación del mundo ---------------- */
 export interface RealOptions {
   country: string;
   name?: string;
 }
 
-export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: RealOptions): { clubs: number; players: number; estimated: number; generated: number } {
+export function createRealUniverse(db: Db, base: SquadsFile, seed: number, opt: RealOptions, extra: ExtraFile | null = null): { clubs: number; players: number; estimated: number; generated: number } {
   const rng = new Rng(seed);
   const S = START_YEAR;
+  const d = extra ? withLeagues(base, extra) : base;
   const clubs = d.clubs;
   const leagues = new Map<number, { id: number; name: string; country: string; tier: number; clubs: SqClub[] }>();
   for (const c of clubs) {
@@ -346,46 +396,21 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
 
     // jugadores
     const levelOf = new Map(clubs.map((c) => [dbClub.get(c.id)!, c.ovr ?? 65]));
-    const cols = ['name', 'short', 'birth_year', 'nationality', 'height', 'weight', 'foot', 'weak_foot', 'skill_moves', 'positions', 'ovr', 'pot', 'value', 'wage', 'contract_end', 'club_id', 'shirt', 'origin', 'source', 'ext_id', 'face', 'styles', 'roles', 'loan_from', 'loan_ext', 'work_rate', 'persona', ...ATTR_KEYS];
-    const ins = db.prepare(`INSERT INTO player (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+    const write = playerWriter(db, S, seed, d.source ?? 'archivo');
     const seen = new Set<number>();
-    const prng = new Rng(seed ^ 0x9e37);
     for (const p of d.players) {
       if (seen.has(p.id)) continue;
       const owner = p.loanFrom != null ? dbClub.get(p.loanFrom) ?? null : null;
       const here = p.clubId != null ? dbClub.get(p.clubId) ?? null : null;
       if (here == null && owner == null) continue;
       seen.add(p.id);
-      const positions = [...new Set((p.pos ?? []).map((x) => toPos(x)).filter((x): x is Pos => !!x && ALLOWED.includes(x)))];
-      if (!positions.length) positions.push('CM');
-      const ovr = Math.max(40, Math.min(99, Math.round(p.ovr || 60)));
-      const { attrs, estimated: est } = attrsFromEa(p.attrs, ovr, positions[0]!, prng);
-      if (est) estimated++;
-      const age = p.age ?? 25;
-      const clubId = here ?? owner!;
-      const loanExt = here == null && owner != null ? p.club ?? 'otro club' : null;
-      const styles = [...(p.playstylesPlus ?? []).map((x) => x + '+'), ...(p.playstyles ?? [])];
-      const foot: Foot = (p.foot ?? 'Right').toLowerCase().startsWith('l') ? 'I' : 'D';
-      const wage = p.wage ? Math.round((p.wage * 52) / 1e3) * 1e3 : marketWage(ovr, age, levelOf.get(clubId) ?? 65);
-      // la web da «Nombre completo | Conocido como» o, si no hay apodo, «Nombre | Apellido»
-      let full = p.full && p.full.length <= 40 ? p.full : p.name;
-      let short = p.name;
-      if (p.full && !p.full.includes(' ') && !p.name.split(' ').includes(p.full)) {
-        full = `${p.full} ${p.name}`;
-        short = p.name;
-      }
-      ins.run([
-        full, short, S - age, nationCode(p.nationality ?? p.nation), p.height ?? 180, p.weight ?? 75, foot, p.wf ?? 3, p.sm ?? 2,
-        positions.join(','), ovr, Math.max(ovr, p.pot ?? ovr), p.value ?? 0, wage, Math.max(S, (p.until ?? S + 3) - 1), clubId, p.number ?? null, 'real', d.source ?? 'archivo', String(p.id),
-        Math.floor(prng.next() * 1e9), styles.length ? JSON.stringify(styles) : null, p.roles?.length ? JSON.stringify(p.roles) : null,
-        here != null && owner != null && owner !== here ? owner : loanExt ? owner : null, loanExt, p.wr ?? null, [p.personality, p.temper].filter(Boolean).join('|') || null, ...ATTR_KEYS.map((k) => attrs[k]),
-      ]);
+      if (write.add(p, here, owner, levelOf.get(here ?? owner!) ?? 65)) estimated++;
       nPlayers++;
     }
-    ins.finalize();
+    write.end();
     storeXIs(db, clubs);
     // valores de mercado que falten
-    db.exec("UPDATE player SET value = 10000 WHERE value IS NULL OR value <= 0");
+    setValues(db, S, 'value IS NULL OR value <= 0');
 
     // entrenadores reales (y libres inventados para el mercado)
     for (const c of clubs) {
@@ -427,6 +452,9 @@ export function createRealUniverse(db: Db, d: SquadsFile, seed: number, opt: Rea
     setSetting(db, 'revision', String(Number(getSetting(db, 'revision') ?? '0') + 1));
     buildFixtures(db, S, seed);
     buildEurope(db, S, seed, null);
+    buildCups(db, S, seed);
+    if (extra) expandWorld(db, extra, S, 0, seed);
+    buildNations(db, S, seed);
   });
   return { clubs: clubs.length, players: nPlayers, estimated, generated };
 }

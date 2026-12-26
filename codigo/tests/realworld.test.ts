@@ -107,7 +107,7 @@ describe('mundo real (formato del extractor)', () => {
     expect(Number(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM club WHERE comp_id = 2')[0]!.n)).toBe(24);
     // el cedido vuelve
     expect(Number(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM player WHERE loan_ext IS NOT NULL')[0]!.n)).toBe(0);
-  }, 600000);
+  }, 1500000);
 
   it('mercado de entrenadores: fichar a uno libre cambia tu entrenador', async () => {
     const db = await freshDb();

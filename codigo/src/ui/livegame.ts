@@ -2,7 +2,7 @@
  * Control del partido en directo, fuera de React: reloj, jugadas que se ven, saltos entre jugadas,
  * repeticiones, cambios y copia automática para poder retomarlo.
  */
-import { type Intervention, Match, type MatchEvent, setCalibration } from '../core/engine';
+import { type Intervention, Match, type Order, type MatchEvent, setCalibration } from '../core/engine';
 import type { LivePrep } from '../core/game';
 import { ENGINE_VERSION } from '../core/schema';
 import type { Tactic } from '../core/tactics';
@@ -27,7 +27,7 @@ export type Speed = 1 | 2 | 4 | 8;
 export type Auto = boolean | 'cambios';
 export type Mode = 'resumen' | 'entero';
 export interface LiveOpts { speed: Speed; mode: Mode; minutes: number; replays: boolean }
-type LogItem = { n: number } & ({ k: 'apply'; iv: Intervention } | { k: 'reform'; t: Tactic } | { k: 'swap'; a: number; b: number } | { k: 'ai'; v: Auto });
+type LogItem = { n: number } & ({ k: 'apply'; iv: Intervention } | { k: 'reform'; t: Tactic } | { k: 'swap'; a: number; b: number } | { k: 'ai'; v: Auto } | { k: 'order'; o: Order | null });
 interface Saved { v: 2; eng?: string; fixture: number; seed: number; n: number; log: LogItem[]; at: number }
 export interface Replay { m: Match; from: number; to: number; label: string; kind: 'goal' | 'chance' }
 
@@ -49,6 +49,7 @@ export function clearLive() {
 }
 const run = (m: Match, it: LogItem, me: 0 | 1): string | null => {
   if (it.k === 'apply') return m.apply(it.iv);
+  if (it.k === 'order') return m.order(me, it.o);
   if (it.k === 'reform') m.reform(me, it.t);
   else if (it.k === 'swap') m.swapSlots(me, it.a, it.b);
   else { m.teams[me].ai = it.v !== false; m.onlySubs[me] = it.v === 'cambios'; }
@@ -160,7 +161,7 @@ export class LiveGame {
   redraw() { this.dirty = 5; }
 
   /* ---- lo que decides tú ---- */
-  act(it: Omit<Extract<LogItem, { k: 'apply' }>, 'n'> | Omit<Extract<LogItem, { k: 'reform' }>, 'n'> | Omit<Extract<LogItem, { k: 'swap' }>, 'n'> | Omit<Extract<LogItem, { k: 'ai' }>, 'n'>): string | null {
+  act(it: Omit<Extract<LogItem, { k: 'apply' }>, 'n'> | Omit<Extract<LogItem, { k: 'reform' }>, 'n'> | Omit<Extract<LogItem, { k: 'swap' }>, 'n'> | Omit<Extract<LogItem, { k: 'ai' }>, 'n'> | Omit<Extract<LogItem, { k: 'order' }>, 'n'>): string | null {
     const full = { ...it, n: this.match.stepN } as LogItem;
     const err = run(this.match, full, this.me);
     if (err) return err;

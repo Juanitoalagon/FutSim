@@ -12,6 +12,8 @@ import { TAKERS, type Tactic } from './tactics';
 import { fillShirts, createUniverse, dayLabel, SEASON_END_DAY } from './world';
 import { getWorld } from './worldcfg';
 import { euroFinalPlace, isEuro, legInfo } from './europe';
+import { EURO_SUPER, isSuper, superPlace } from './cups';
+import { nextNations } from './nations';
 import { coachOf, coachOverall, ensureCoaches } from './coach';
 import { ensureAcademy } from './career';
 import { closingDay, markSurplus } from './market';
@@ -63,11 +65,15 @@ export function* advanceG(db: Db, mode: AdvanceMode, onProgress?: (msg: string) 
     const u = getUniverse(db)!;
     if (seasonFinished(db, u)) return done('season', u.day);
     const next = nextEventDay(db, u);
+    // selecciones: en «un día» se para también en sus partidos
+    const nat = nextNations(db, u.season, u.day);
+    if (nat !== null && mode === 'day' && (next === null || nat < next) && closingDay(u.day) === null) { passDays(db, u.day, nat); return done('day', nat); }
     if (next === null) {
-      // tras el play-off: días hasta el cierre
-      db.exec('UPDATE universe SET day = ?', [Math.max(u.day, SEASON_END_DAY)]);
-      afterMatchDay(db, u.day);
-      if (seasonFinished(db, getUniverse(db)!)) return done('season', u.day);
+      // acabadas las ligas: torneos de selecciones y días hasta el cierre
+      if (mode === 'week' && u.day + 7 < SEASON_END_DAY && nat !== null) { passDays(db, u.day, u.day + 7); return done('week', u.day + 7); }
+      if (u.day < SEASON_END_DAY) passDays(db, u.day, SEASON_END_DAY);
+      transaction(db, () => afterMatchDay(db, u.day));
+      if (seasonFinished(db, getUniverse(db)!)) return done('season', SEASON_END_DAY);
       continue;
     }
     if (mode === 'week' && next - start.day > 7) {
@@ -151,11 +157,11 @@ export function prepareLive(db: Db, fixtureId: number): LivePrep {
   const neutral = isNeutral(f);
   return {
     fixture: f, home: t.home, away: t.away, knockout: isKnockout(f), neutral, userSide, changes: t.changes,
-    label: f.label ?? `Jornada ${f.round}`, stadium: !neutral ? hc.stadium : isEuro(f.comp_id) ? euroFinalPlace(f.comp_id) : getWorld(db).cupFinal, delegate, agg: legInfo(db, f)?.agg ?? null,
+    label: f.label ?? `Jornada ${f.round}`, stadium: !neutral ? hc.stadium : isSuper(f.comp_id) ? superPlace(f.comp_id) : isEuro(f.comp_id) ? euroFinalPlace(f.comp_id) : getWorld(db).cupFinal, delegate, agg: legInfo(db, f)?.agg ?? null,
     assistant: c.assistant ? JSON.parse(c.assistant) : null,
     calibration: getWorld(db).mode,
     notCalled: matchRest(db, new Set((userSide === 0 ? t.home : t.away).squad.map((p) => p.id))),
-    capacity: hc.capacity, night: isEuro(f.comp_id) || (f.seed >>> 3) % 5 < 3,
+    capacity: hc.capacity, night: isEuro(f.comp_id) || f.comp_id === EURO_SUPER || (f.seed >>> 3) % 5 < 3,
     coaches: [coachOf(db, f.home_id)?.name ?? null, coachOf(db, f.away_id)?.name ?? null],
   };
 }

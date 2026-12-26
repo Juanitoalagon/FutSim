@@ -13,7 +13,7 @@ import { type FixtureRow, standings, winnerOf } from './season';
 import { ensureCoaches } from './coach';
 import { assignShirts, insertPlayer, wageBudgetFor } from './world';
 import { euroSpots, getWorld } from './worldcfg';
-import { book } from './finance';
+import { PRIZE, pay as payOut } from './cups';
 
 export const EURO_IDS = [10, 11, 12] as const;
 export type EuroId = (typeof EURO_IDS)[number];
@@ -22,11 +22,11 @@ const TEAMS = 36;
 
 interface EuroDef { id: EuroId; code: string; name: string; short: string; rounds: number; days: number[]; final: number; where: string; start: number; win: number; stage: number[] }
 /** Días (0 = 1 de agosto): miércoles sin Copa. Premios en euros. stage: octavos, cuartos, semis, final, campeón. */
-const LP = [39, 60, 81, 95, 116, 130, 172, 179];
+const LP = [39, 74, 81, 95, 116, 130, 172, 179];
 export const EURO: EuroDef[] = [
   { id: 10, code: 'UCL', name: 'Champions League', short: 'Champions', rounds: 8, days: LP, final: 308, where: 'Metropolitano (Madrid)', start: 18.6e6, win: 2.1e6, stage: [11e6, 12.5e6, 15e6, 18.5e6, 6.5e6] },
   { id: 11, code: 'UEL', name: 'Europa League', short: 'Europa League', rounds: 8, days: LP, final: 291, where: 'Fráncfort', start: 4.3e6, win: 0.45e6, stage: [1.75e6, 2.5e6, 4.2e6, 7e6, 6e6] },
-  { id: 12, code: 'UECL', name: 'Conference League', short: 'Conference', rounds: 6, days: [60, 81, 95, 116, 130, 137], final: 298, where: 'Estambul', start: 3.2e6, win: 0.4e6, stage: [0.8e6, 1.3e6, 2.5e6, 4e6, 3e6] },
+  { id: 12, code: 'UECL', name: 'Conference League', short: 'Conference', rounds: 6, days: [74, 81, 95, 116, 130, 137], final: 298, where: 'Estambul', start: 3.2e6, win: 0.4e6, stage: [0.8e6, 1.3e6, 2.5e6, 4e6, 3e6] },
 ];
 export const euroDef = (id: number) => EURO.find((e) => e.id === id)!;
 /** Rondas a ida y vuelta: número de ronda de la ida → nombre y días. */
@@ -132,8 +132,6 @@ export function buildEurope(db: Db, season: number, seed: number, userClub: numb
   });
   return notes;
 }
-/** Parte del premio que va a fichajes (el resto son gastos del club). */
-const PRIZE = 0.5;
 
 /**
  * Emparejamientos de la fase de liga: nadie repite rival ni juega contra otro de su país, todos juegan la mitad en casa
@@ -179,12 +177,7 @@ export function drawLeague(ids: number[], rounds: number, country: Map<number, s
   return out;
 }
 
-const pay = (db: Db, clubs: number[], eur: number) => {
-  if (!clubs.length || !eur) return;
-  db.exec(`UPDATE club SET budget = budget + ? WHERE id IN (${clubs.join(',')})`, [Math.round(eur * PRIZE)]);
-  const me = db.rows<{ m: number | null }>('SELECT user_club_id AS m FROM universe LIMIT 1')[0]?.m;
-  if (me && clubs.includes(me)) book(db, 'premio', eur * PRIZE, 'Europa');
-};
+const pay = (db: Db, clubs: number[], eur: number) => payOut(db, clubs, eur, 'Europa');
 
 /** Tras cada día de partidos: siguiente ronda en cuanto se acaba la anterior. */
 export function euroProgress(db: Db, u: { season: number; seed: number; user_club_id: number | null }) {
@@ -212,10 +205,11 @@ export function euroProgress(db: Db, u: { season: number; seed: number; user_clu
     if (pend.r === e.rounds) {
       // fin de la fase de liga: premios por puntos y cuadro
       const t = standings(db, S, e.id);
-      for (const row of t) pay(db, [row.club_id], row.pg * e.win + (row.pe * e.win) / 3);
+      let cash = '';
+      for (const row of t) cash = pay(db, [row.club_id], row.pg * e.win + (row.pe * e.win) / 3) || cash;
       const id = t.map((x) => x.club_id);
       const pos = id.indexOf(me ?? -1) + 1;
-      if (pos) say(`${e.name}: acabas ${pos}º la fase de liga`, pos <= 8 ? 'Directo a octavos.' : pos <= 24 ? 'Jugarás el play-off para entrar en octavos.' : 'Eliminado. Quedas fuera de Europa por esta temporada.');
+      if (pos) say(`${e.name}: acabas ${pos}º la fase de liga`, (pos <= 8 ? 'Directo a octavos.' : pos <= 24 ? 'Jugarás el play-off para entrar en octavos.' : 'Eliminado. Quedas fuera de Europa por esta temporada.') + cash);
       setSetting(db, `euro_top_${e.id}_${S}`, JSON.stringify(id.slice(0, 8)));
       const lo = rng.shuffle(id.slice(16, 24));
       ties(0, id.slice(8, 16).map((s, i) => [s, lo[i]!]));
@@ -226,14 +220,14 @@ export function euroProgress(db: Db, u: { season: number; seed: number; user_clu
       const f = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND round = ?', [S, e.id, FINAL_R])[0]!;
       const win = winnerOf(f);
       setSetting(db, `euro_champ_${e.id}_${S}`, String(win));
-      pay(db, [win], e.stage[4]!);
-      say(`${db.rows<{ name: string }>('SELECT name FROM club WHERE id = ?', [win])[0]!.name}, campeón de la ${e.name}`, win === me ? '¡Campeones! Una noche para la historia del club.' : `Final disputada en ${e.where}.`);
+      const cash = pay(db, [win], e.stage[4]!);
+      say(`${db.rows<{ name: string }>('SELECT name FROM club WHERE id = ?', [win])[0]!.name}, campeón de la ${e.name}`, win === me ? `¡Campeones! Una noche para la historia del club.${cash}` : `Final disputada en ${e.where}.`);
       continue;
     }
     // acaba una vuelta: ganadores a la siguiente ronda
     const back = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND round = ? ORDER BY id', [S, e.id, pend.r]);
     const won = back.map((f) => tieWinner(db, f));
-    if (me && back.some((f) => f.home_id === me || f.away_id === me)) say(won.includes(me) ? `${e.name}: ¡pasas la eliminatoria!` : `${e.name}: eliminado`, won.includes(me) ? 'Seguimos vivos.' : 'Hasta aquí ha llegado el equipo.');
+    if (me && back.some((f) => f.home_id === me || f.away_id === me)) say(won.includes(me) ? `${e.name}: ¡pasas la eliminatoria!` : `${e.name}: eliminado`, won.includes(me) ? `Seguimos vivos.${cashFor(e, KO.findIndex((x) => x.r + 1 === pend.r))}` : 'Hasta aquí ha llegado el equipo.');
     const k = KO.findIndex((x) => x.r + 1 === pend.r);
     if (k === 3) {
       pay(db, won, e.stage[3]!);
@@ -252,5 +246,7 @@ export function euroProgress(db: Db, u: { season: number; seed: number; user_clu
     }
   }
 }
+/** Lo que entra en caja por pasar una ronda. */
+const cashFor = (e: EuroDef, k: number) => (e.stage[k] ? ` Entran ${((e.stage[k]! * PRIZE) / 1e6).toLocaleString('es-ES', { maximumFractionDigits: 1 })} M€ en caja.` : '');
 const pairUp = (a: number[]) => Array.from({ length: a.length / 2 }, (_, i) => [a[i * 2]!, a[i * 2 + 1]!] as [number, number]);
 export const euroFinalPlace = (comp: number) => euroDef(comp).where;

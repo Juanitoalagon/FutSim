@@ -111,7 +111,7 @@ export function coachStyle(c: CoachRow | null): CoachStyle | null {
 
 /** Partidas antiguas o ficticias: cada club recibe un entrenador inventado acorde a su nivel. */
 export function ensureCoaches(db: Db, seed: number, season: number) {
-  const missing = db.rows<{ id: number; level: number; kits: string }>('SELECT id, level, kits FROM club WHERE id NOT IN (SELECT club_id FROM coach WHERE club_id IS NOT NULL)');
+  const missing = db.rows<{ id: number; level: number; kits: string }>('SELECT id, level, kits FROM club WHERE comp_id != 16 AND id NOT IN (SELECT club_id FROM coach WHERE club_id IS NOT NULL)');
   if (!missing.length && db.rows('SELECT 1 FROM coach WHERE club_id IS NULL LIMIT 1').length) return;
   const rng = new Rng(seed ^ 0x51ed);
   transaction(db, () => {

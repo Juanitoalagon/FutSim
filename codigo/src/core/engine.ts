@@ -274,6 +274,10 @@ export const TRICKS: Record<TrickKey, { name: string; T: number; ang: number; mi
 /** Regate en marcha: primero la finta (`go` falso) y, si pica, la salida por el otro lado. */
 interface Trick { by: number; to: number; k: TrickKey; t: number; side: number; go: boolean; gx: number; gy: number }
 
+/** Lo que se ve del rival desde el banquillo. */
+export interface Read { f: string; up: number; back: number; mid: number; ment: number; press: number; line: number; focus: string }
+/** Cambios pedidos desde el banquillo: parejas [sale, entra] y cómo queda el equipo. */
+export interface Order { subs: [number, number][]; t: Tactic | null }
 export interface Double { help: number; par: number; to: number }
 
 export type EvKind =
@@ -751,13 +755,15 @@ export class Match {
       this.nextAi = this.t + 60;
       this.refit();
       this.cool();
+      for (const tm of [0, 1] as const) this.read[tm] ??= this.look((1 - tm) as 0 | 1);
       for (const tm of [0, 1] as const) { const w = this.man[tm]; if (Math.floor(this.t / 60) % 6 === 0 || (w && (!this.P[w.by]!.on || !this.P[w.to]!.on))) this.remark(tm); }
       // mira el banquillo cada tres minutos (o si hay un lesionado)
       for (const tm of [0, 1] as const) if (this.teams[tm].ai && ((Math.floor(this.t / 60) + tm) % 3 === 0 || this.onPitch[tm].some((i) => this.P[i]!.injured))) this.aiDue[tm] = this.aiDue[tm] || this.t;
       if (Math.floor(this.t / 60) % 5 === 0) this.xgFlow.push([Math.round(this.t / 60), this.stats[0].xg, this.stats[1].xg]);
     }
-    // los cambios se hacen con el juego parado (si no se para en cuatro minutos, sobre la marcha)
-    for (const tm of [0, 1] as const) if (this.aiDue[tm] && (this.dead || this.t - this.aiDue[tm] > 240)) {
+    // los cambios (los de cada entrenador y los que pides tú) se hacen siempre con el juego parado
+    if (this.dead) for (const tm of [0, 1] as const) if (this.orders[tm]) this.runOrder(tm);
+    for (const tm of [0, 1] as const) if (this.aiDue[tm] && this.dead) {
       this.aiDue[tm] = 0;
       if (this.teams[tm].ai && !this.finished) this.aiManage(tm);
     }
@@ -3185,6 +3191,28 @@ export class Match {
   }
 
   /* ---------------- cambios y tácticas ---------------- */
+  /** Cambios pedidos con el balón en juego: esperan a que se pare. */
+  orders: [Order | null, Order | null] = [null, null];
+  /** Pide unos cambios (y la colocación con la que se queda el equipo). Con el juego parado se hacen ya; si no, en la próxima parada. */
+  order(team: 0 | 1, o: Order | null): string | null {
+    this.orders[team] = null;
+    if (!o) return null;
+    if (o.subs.length > this.subsLeft[team]) return 'No quedan tantos cambios.';
+    for (const [out, inn] of o.subs) {
+      const a = this.P.find((p) => p.info.id === out && p.team === team && p.on), b = this.P.find((p) => p.info.id === inn && p.team === team && !p.on && !p.usedSub && p.exitT === null && !p.sentOff);
+      if (!a || !b) return 'Cambio no válido.';
+    }
+    this.orders[team] = structuredClone(o);
+    if (this.dead || !this.stepN || !o.subs.length) this.runOrder(team);
+    return null;
+  }
+  private runOrder(team: 0 | 1) {
+    const o = this.orders[team]!;
+    this.orders[team] = null;
+    let ok = 0;
+    for (const [out, inn] of o.subs) if (!this.apply({ team, sub: { out, in: inn } })) ok++;
+    if (o.t && (ok || !o.subs.length)) this.reform(team, { ...o.t, instr: this.tactic[team].instr });
+  }
   /** Qué decide solo el entrenador del equipo del usuario: todo, o solo los cambios de jugadores. */
   onlySubs: [boolean, boolean] = [false, false];
   apply(iv: Intervention): string | null {
@@ -3245,6 +3273,27 @@ export class Match {
   planOf: [PlanKey | null, PlanKey | null] = ['mio', 'mio'];
   private shiftAt: [number, number] = [-9999, -9999];
   private flankAt: [number, number] = [-9999, -9999];
+  /** Última lectura que hizo cada entrenador del rival, para darse cuenta de lo que cambia. */
+  private read: [Read | null, Read | null] = [null, null];
+  /** Cómo juega ahora un equipo, en lo que se ve desde el otro banquillo. */
+  look(team: 0 | 1): Read {
+    const t = this.tactic[team], sl = t.slots.filter((s) => s.pid !== null);
+    return { f: t.formation, up: sl.filter((s) => s.row >= 4 && s.col >= 1 && s.col <= 3).length, back: sl.filter((s) => s.row === 1).length, mid: sl.filter((s) => s.row >= 2 && s.row <= 4 && s.col >= 1 && s.col <= 3).length, ment: t.instr.mentality, press: t.instr.press, line: t.instr.line, focus: t.instr.focus };
+  }
+  /** Qué hacer si el rival ha tocado algo desde la última vez que se le miró. */
+  private answers(team: 0 | 1): ReturnType<Match['advice']> {
+    const opp = (1 - team) as 0 | 1, now = this.look(opp), was = this.read[team], I = this.tactic[team].instr, out: ReturnType<Match['advice']> = [];
+    if (!was || this.t - this.shiftAt[team] < 240) return out;
+    const gd = this.score[team] - this.score[opp]!, form = now.f !== was.f ? ` (${now.f})` : '';
+    const say = (text: string, why: string, instr: Partial<Instructions>, prio: number) => { if (Object.entries(instr).some(([k, v]) => I[k as keyof Instructions] !== v)) out.push({ kind: 'instr', text, why, iv: { team, instr }, prio, reply: true }); };
+    if (now.up > was.up || now.ment >= was.ment + 1 && now.ment >= 4) say('Protegerse y salir a la espalda', `Han metido más gente arriba${form}: atrás dejan sitio para correr.`, { counter: true, line: clamp(I.line - 10, 30, 60), shapeDef: gd > 0 ? 'extremos' : I.shapeDef ?? 'base', passing: Math.max(I.passing, 58) }, 4.4);
+    else if (now.back > was.back || (now.ment < was.ment && now.ment <= 2) || now.line <= was.line - 14) say('Abrir el campo contra su muro', `Se han metido atrás${form}: hay que ensanchar y mover rápido.`, { width: Math.max(I.width, 68), tempo: Math.max(I.tempo, 58), line: Math.max(I.line, 58), counter: false, shapeAtt: 'laterales', ...(gd <= 0 ? { mentality: Math.max(I.mentality, 4) } : {}) }, 4.2);
+    else if (now.press >= was.press + 14) say('Saltarse su presión', 'Han subido a presionar: balón más directo y menos riesgo atrás.', { passing: Math.max(I.passing, 64), shapeAtt: 'pivote' }, 4);
+    else if (now.mid > was.mid) say('Juntarse por dentro', `Han puesto uno más en el medio${form}: que no nos lo ganen.`, { compact: Math.max(I.compact, 62), width: Math.min(I.width, 50) }, 3.9);
+    else if (now.line >= was.line + 14) say('Buscar la espalda', 'Han adelantado la defensa: hay campo detrás.', { counter: true, passing: Math.max(I.passing, 62) }, 4);
+    else if (now.focus !== was.focus && (now.focus === 'left' || now.focus === 'right') && gd >= 0) say('Que los extremos ayuden atrás', `Ahora cargan por su ${now.focus === 'left' ? 'izquierda' : 'derecha'}.`, { shapeDef: 'extremos' }, 3.6);
+    return out;
+  }
   /** Lo que hay que cambiar para poner un plan rápido con los que están en el campo. */
   planIv(team: 0 | 1, k: PlanKey): Intervention {
     const mine = this.teams[team].tactic, now = this.tactic[team];
@@ -3371,8 +3420,8 @@ export class Match {
   }
 
   /** Sugerencias del banquillo (las usa la IA y el entrenador). */
-  advice(team: 0 | 1): { kind: 'sub' | 'instr' | 'formation' | 'info'; text: string; why: string; iv?: Intervention; prio: number }[] {
-    const out: ReturnType<Match['advice']> = [];
+  advice(team: 0 | 1): { kind: 'sub' | 'instr' | 'formation' | 'info'; text: string; why: string; iv?: Intervention; prio: number; reply?: boolean }[] {
+    const out: ReturnType<Match['advice']> = this.answers(team);
     const min = this.t / 60;
     const gd = this.score[team] + this.agg[team] - this.score[1 - team]! - this.agg[1 - team]!;
     const I = this.tactic[team].instr;
@@ -3486,12 +3535,15 @@ export class Match {
       if (!a.iv) continue;
       if (this.onlySubs[team] && a.kind !== 'sub') continue;
       // recién tocado algo, se deja que funcione antes de volver a cambiarlo (salvo una expulsión)
-      if (a.kind !== 'sub' && a.prio < 6.5 && this.t - this.shiftAt[team] < 420) continue;
+      if (a.kind !== 'sub' && a.prio < 6.5 && !a.reply && this.t - this.shiftAt[team] < 420) continue;
       if ((a.kind === 'sub' || (a.kind === 'formation' && a.iv.sub)) && (a.prio >= 9 || (min >= 58 && min < 89 && a.prio >= 4.5) || (min >= 45 && a.prio >= 5))) {
         if (a.kind === 'formation' && !this.rng.chance(0.35)) continue;
         if (!this.apply(a.iv)) { applied++; if (a.kind === 'formation') this.shiftAt[team] = this.t; }
-      } else if (a.kind !== 'sub' && !a.iv.sub && a.prio >= 3.4 && this.rng.chance(a.prio >= 6.5 ? 0.9 : 0.4)) {
+      } else if (a.kind !== 'sub' && !a.iv.sub && a.prio >= 3.4 && this.rng.chance(a.prio >= 6.5 ? 0.9 : a.reply ? 0.65 : 0.4)) {
         this.apply(a.iv);
+        // que se sepa lo que ha tocado y por qué
+        if (!a.iv.plan && a.iv.instr) this.event('tactic', team, `${this.teams[team].short}: ${a.text.charAt(0).toLowerCase()}${a.text.slice(1)}`);
+        if (a.reply) this.read[team] = this.look((1 - team) as 0 | 1);
         if (a.iv.instr?.focus) this.flankAt[team] = this.t;
         this.shiftAt[team] = this.t;
         applied++;

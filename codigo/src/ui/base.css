@@ -249,7 +249,8 @@ section > h3:first-child { font-size: 1rem; letter-spacing: 0.01em; }
 .field input[type='color'] { width: 64px; height: 36px; padding: 0; border: none; background: none; }
 .welcome { text-align: center; padding-top: 6vh; }
 .welcome ul { text-align: left; display: inline-block; }
-.welcome > button, .welcome .filebtn { display: block; margin: 12px auto; min-width: 240px; }
+.welcome > button { display: block; margin: 12px auto; min-width: 240px; }
+.welcome .filebtn { display: flex; margin: 12px auto; min-width: 240px; width: fit-content; }
 .filebtn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
 .filebtn.sec { background: transparent; color: var(--ink); border: 1px solid var(--line-strong); font-weight: 500; }
 .clubgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px; margin: 10px 0 90px; }
@@ -301,7 +302,7 @@ section > h3:first-child { font-size: 1rem; letter-spacing: 0.01em; }
 .fx .fs.win { color: var(--good); } .fx .fs.loss { color: var(--bad); } .fx .fs.draw { color: var(--warn); }
 .fx .fd { line-height: 1.15; font-size: 0.7rem; }
 .compbadge.c2 { color: var(--accent2); border-color: var(--accent2); }
-.form i { display: inline-block; width: 1.25em; text-align: center; font-style: normal; font-weight: 800; font-size: 0.7rem; border-radius: 3px; margin-right: 1px; color: #10141b; } .form i.E { background: #c9ccd1; } .form i.D { background: #e0625a; }
+.form i { display: inline-block; width: 1.25em; text-align: center; font-style: normal; font-weight: 800; font-size: 0.7rem; border-radius: 3px; margin-right: 1px; color: #10141b; } .form i.V { background: #57b27a; } .form i.E { background: #c9ccd1; } .form i.D { background: #e0625a; }
 .zone { display: inline-block; min-width: 1.6em; text-align: center; border-radius: 4px; font-weight: 700; }
 .zone.ucl { background: #1f4fa8; color: #fff; } .zone.uel { background: #d97a14; color: #fff; } .zone.uecl { background: #2c9a5a; color: #fff; }
 .zone.down { background: #b3261e; color: #fff; } .zone.up { background: #2c9a5a; color: #fff; } .zone.po { background: #1f4fa8; color: #fff; }

@@ -5,6 +5,12 @@ import { type CoachRow, coachFee, coachOf, coachOverall } from './coach';
 import { askingFee, interest, negoView, loanSuitors, loanTerms, releaseCost, renewDemand, wageDemand, wagesOf } from './market';
 import { EURO, euroFinalPlace, isEuro, legInfo } from './europe';
 import { cupoOf } from './names';
+import { isThird } from './lower';
+import { clubHistory as clubHist } from './clubhist';
+import { BREAKS } from './calendar';
+import { CWC, cwcGroups } from './worldclubs';
+import { CUP_PRIZE, PRIZE, SUPER } from './cups';
+import { NATIONS, NCOMP, type NFix, callUps, nTable, nationLevel, nationName } from './nations';
 import { type Db, getSetting } from './schema';
 import { boardObjective } from './objective';
 import { ACADEMY_MAX, type F7Cup, f7Call, nextF7, youthMarket } from './youth';
@@ -13,17 +19,19 @@ import { CHOICES, type Decision, type Prospect, effortOf, ensureAcademy, facilit
 import { closingDay, optionFee, preTerms } from './market';
 import { FIT_KEYS, fitOf, profile } from './fit';
 import { bestInstr, explain, scout } from './plan';
-import { type FixtureRow, type PlayerRow, chooseKits, getClub, getUniverse, kitsOf, posList, readyTactic, standings, stylesOf, toSquad } from './season';
+import { type FixtureRow, type PlayerRow, chooseKits, getClub, getUniverse, kitsOf, posList, readyTactic, seasonFinished, standings, stylesOf, toSquad } from './season';
 import { DEFAULT_INSTR, ROLE, roleRating, rolesFor, type Tactic, knowsPos, placeValue, slotPos, styleText, zoneMap, aiTactic } from './tactics';
 import { CUP_ROUND_NAME, attrsOf, dayLabel, windowOpen } from './world';
 
+/** La liga que se enseña de un club (en países sin tercera categoría, los de abajo se miran con la segunda). */
+const leagueOf = (db: Db, comp: number) => (comp === 4 && !getWorld(db).third ? 2 : comp);
 const compCache = new WeakMap<object, Map<number, string>>();
 export function compLabel(db: Db, comp: number): string {
   let m = compCache.get(db);
   if (!m) compCache.set(db, (m = new Map()));
   if (!m.has(comp)) {
     const w = getWorld(db);
-    m.set(comp, comp <= 4 ? compName(w, comp) : db.rows<{ short: string }>('SELECT short FROM competition WHERE id = ?', [comp])[0]?.short ?? '');
+    m.set(comp, comp <= 7 && comp !== 5 ? compName(w, comp) : db.rows<{ short: string }>('SELECT short FROM competition WHERE id = ?', [comp])[0]?.short ?? '');
   }
   return m.get(comp)!;
 }
@@ -57,7 +65,7 @@ export function home(db: Db) {
   const c = getClub(db, u.user_club_id);
   const next = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND played = 0 AND (home_id = ? OR away_id = ?) ORDER BY day LIMIT 1', [u.season, c.id, c.id])[0];
   const last = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND played = 1 AND (home_id = ? OR away_id = ?) ORDER BY day DESC LIMIT 5', [u.season, c.id, c.id]);
-  const table = standings(db, u.season, c.comp_id === 4 ? 2 : c.comp_id);
+  const table = standings(db, u.season, leagueOf(db, c.comp_id));
   const pos = table.findIndex((r) => r.club_id === c.id);
   const news = db.rows<{ id: number; kind: string; title: string; body: string; unread: number; day: number; season: number }>('SELECT * FROM news ORDER BY id DESC LIMIT 6');
   const offers = Number(db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM offer WHERE status = 'pendiente'")[0]!.n);
@@ -65,7 +73,7 @@ export function home(db: Db) {
   const banned = db.rows<{ short: string; ban: number }>('SELECT short, ban FROM player WHERE club_id = ? AND ban > 0', [c.id]);
   let preview: ReturnType<typeof rivalReport> | null = null;
   if (next) preview = rivalReport(db, next);
-  const seasonEnded = !db.rows('SELECT 1 FROM fixture WHERE season = ? AND played = 0 LIMIT 1', [u.season]).length;
+  const seasonEnded = seasonFinished(db, u);
   const objective = boardObjective(db, c.id);
   const unread = Number(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM news WHERE unread = 1')[0]!.n);
   // contratos que acaban: aviso desde enero y repaso antes de cerrar la temporada
@@ -89,7 +97,8 @@ export function home(db: Db) {
     club: { id: c.id, name: c.name, short: c.short, comp: c.comp_id, budget: c.budget, wageBudget: c.wage_budget, wages: wagesOf(db, c.id), kit: kitsOf(c).home, stadium: c.stadium, level: c.level },
     next: next ? fixtureView(db, next) : null,
     last: last.map((f) => fixtureView(db, f)),
-    table: table.map((r, i) => ({ ...r, pos: i + 1 })).filter((_, i) => Math.abs(i - pos) <= 2 || i < 1),
+    table: table.map((r, i) => ({ ...r, pos: i + 1 })).filter((_, i) => i < 3 || Math.abs(i - Math.min(Math.max(pos, 3), table.length - 4)) <= 3),
+    tableSize: table.length,
     pos: pos + 1,
     news,
     offers,
@@ -104,10 +113,11 @@ export function home(db: Db) {
     closes: close !== null ? close - u.day : null,
     euro: euro ? { comp: euro.comp_id, name: compLabel(db, euro.comp_id), alive: Number(euro.left) > 0 } : null,
     objective,
+    pause: breakInfo(db, u.day, u.season, next?.day ?? null, c.id),
     delegate: getSetting(db, 'delegate') ?? 'none',
     assistant: c.assistant ? JSON.parse(c.assistant) : null,
     coach: coachView(coachOf(db, c.id), u.season),
-    compName: compLabel(db, c.comp_id === 4 ? 2 : c.comp_id),
+    compName: compLabel(db, leagueOf(db, c.comp_id)),
   };
 }
 
@@ -135,7 +145,7 @@ export function rivalReport(db: Db, f: FixtureRow) {
   const t = readyTactic(db, rivalId, getClub(db, u.user_club_id!).level, false, f.comp_id);
   const rows = t.squad;
   const key = t.tactic.slots.map((s) => rows.find((r) => r.id === s.pid)).filter((x): x is PlayerRow => !!x).sort((a, b) => b.ovr - a.ovr).slice(0, 3);
-  const table = standings(db, u.season, rc.comp_id === 4 ? 2 : rc.comp_id);
+  const table = standings(db, u.season, leagueOf(db, rc.comp_id));
   const rpos = table.findIndex((r) => r.club_id === rivalId);
   const rr = rpos >= 0 ? table[rpos]! : null;
   const I = t.tactic.instr;
@@ -248,6 +258,9 @@ export function playerDetail(db: Db, pid: number) {
     learning: mine ? learning(parseBook(pr.sprog), stylesOf(p), a, positions[0]!, p.ovr) : [],
     talk: u.user_club_id && !loanFrom ? (mine ? negoView(db, p, 'renovar', 0, renewDemand(db, p)) : negoView(db, p, 'compra', p.club_id ? askingFee(db, p) : 0, wageDemand(db, p, u.user_club_id))) : null,
     posWeeks: mine && !loanFrom ? (Object.keys(POS_ES) as Pos[]).filter((q) => q !== 'GK' && q !== 'CF' && positions[0] !== 'GK' && !positions.includes(q)).map((q) => ({ pos: q, weeks: weeksForPos(p, q) })).sort((x, y) => x.weeks - y.weeks).slice(0, 5) : [],
+    nation: NATIONS.has(p.nationality) ? nationName(p.nationality) : null,
+    intl: db.rows<{ season: number; comp: string; gp: number; goals: number; assists: number; cs: number }>('SELECT season, comp, gp, goals, assists, cs FROM nstat WHERE player_id = ? ORDER BY season DESC, gp DESC', [pid]).map((r) => ({ ...r, name: NCOMP[r.comp]?.name ?? r.comp })),
+    calledUp: callUps(db, u.season, [p.nationality]).get(p.nationality)?.some((x) => x.id === p.id) ?? false,
     progress: db.rows<{ day: number; ovr: number; delta: number; why: string }>('SELECT day, ovr, delta, why FROM devlog WHERE player_id = ? AND season = ? ORDER BY id DESC LIMIT 6', [pid, u.season]).map((d) => ({ ...d, date: dayLabel(u.season, d.day) })),
   };
 }
@@ -370,12 +383,13 @@ export function searchPlayers(db: Db, q: { text?: string; pos?: string[]; minOvr
   if (q.where === 'l2') conds.push('c.comp_id = 2');
   if (q.where === 'listed') conds.push('p.listed = 1');
   if (q.where === 'ending') { conds.push('p.club_id IS NOT NULL AND p.contract_end <= ? AND p.next_club IS NULL'); bind.push(u.season); }
-  if (q.where === 'foreign') conds.push('(c.comp_id >= 100 OR c.comp_id = 5)');
+  if (q.where === 'foreign') conds.push('(c.comp_id >= 100 OR c.comp_id IN (5, 15, 16))');
   if (q.where && /^c\d+$/.test(q.where)) {
     conds.push('c.comp_id = ?');
     bind.push(Number(q.where.slice(1)));
   }
-  if (!q.where || q.where === 'all') conds.push('(c.comp_id IN (1,2,4) OR p.club_id IS NULL)');
+  // por nombre se busca en todo el mundo; sin nombre, en tu país
+  if (!q.text && (!q.where || q.where === 'all')) conds.push('(c.comp_id IN (1,2,4,6,7) OR p.club_id IS NULL)');
   conds.push('p.loan_ext IS NULL AND p.loan_from IS NULL');
   const rows = db.rows<PlayerRow & { club: string | null; listed: number }>(
     `SELECT p.*, c.short AS club FROM player p LEFT JOIN club c ON c.id = p.club_id WHERE ${conds.join(' AND ')} ORDER BY p.ovr DESC LIMIT ?`,
@@ -412,6 +426,10 @@ export function moneyOf(db: Db) {
 export function recommended(db: Db, at: Pos | null = null, role: string | null = null) {
   const u = getUniverse(db)!;
   const me = u.user_club_id!;
+  // solo se lee: con los clubes ya leídos no hace falta volver a preguntar por cada jugador
+  const memo = new Map<string, unknown[]>();
+  const ro = Object.create(db) as Db;
+  ro.rows = (<T,>(sql: string, args?: unknown[]) => { const k = sql + JSON.stringify(args ?? []); let r = memo.get(k); if (!r) memo.set(k, r = db.rows(sql, args as never)); return r as T[]; }) as Db['rows'];
   const cash = moneyOf(db);
   const rows = db.rows<PlayerRow>('SELECT * FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [me]);
   const sq = rows.map((r) => ({ r, s: { ...toSquad(r), condition: 100, available: true } }));
@@ -447,10 +465,6 @@ export function recommended(db: Db, at: Pos | null = null, role: string | null =
       `SELECT p.*, c.short AS club FROM player p LEFT JOIN club c ON c.id = p.club_id WHERE p.retired = 0 AND COALESCE(p.club_id, -1) != ? AND p.next_club IS NULL AND p.loan_ext IS NULL AND p.loan_from IS NULL
         AND (',' || p.positions || ',') LIKE ? AND p.value <= ? ${extra} LIMIT 220`, [me, `%,${at},%`, cash.budget * 1.3 + 1, ...args]);
     const all = new Map([...get('AND p.ovr >= ? ORDER BY p.ovr DESC', [bar - 10]), ...get('AND ? - p.birth_year <= 22 AND p.pot >= ? ORDER BY p.pot DESC', [u.season, bar])].map((p) => [p.id, p]));
-    // solo se lee: con los clubes ya leídos no hace falta volver a preguntar por cada jugador
-    const memo = new Map<string, unknown[]>();
-    const ro = Object.create(db) as Db;
-    ro.rows = (<T,>(sql: string, args?: unknown[]) => { const k = sql + JSON.stringify(args ?? []); let r = memo.get(k); if (!r) memo.set(k, r = db.rows(sql, args as never)); return r as T[]; }) as Db['rows'];
     const can = [...all.values()].filter((p) => interest(ro, p, me).ok && (!role || roleFit(p, at, role).suits)).map((p) => ({
       p, v: role ? roleFit(p, at, role).v : Math.round(placeValue(toSquad(p), at)), fee: askingFee(ro, p), wage: wageDemand(ro, p, me), age: u.season - p.birth_year,
     })).filter((x) => x.fee <= cash.budget && x.wage <= cash.wageRoom);
@@ -485,8 +499,8 @@ export function recommended(db: Db, at: Pos | null = null, role: string | null =
     const list = pool.map((p) => {
       const v = Math.round(placeValue(toSquad(p), g.q));
       return { p, v };
-    }).filter((x) => x.v >= floor && !seen.has(x.p.id) && interest(db, x.p, me).ok).map((x) => {
-      const fee = askingFee(db, x.p), wage = wageDemand(db, x.p, me), age = u.season - x.p.birth_year;
+    }).filter((x) => x.v >= floor && !seen.has(x.p.id) && interest(ro, x.p, me).ok).map((x) => {
+      const fee = askingFee(ro, x.p), wage = wageDemand(ro, x.p, me), age = u.season - x.p.birth_year;
       const grow = Math.max(0, x.p.pot - x.p.ovr);
       // mejora, futuro y precio en proporción a lo que tienes
       const sc = (x.v - floor) * 1.1 + Math.min(8, grow) * (age <= 23 ? 0.6 : 0.25) - Math.max(0, age - 29) * 1.1 - (fee / Math.max(1, cash.budget)) * 4;
@@ -526,7 +540,7 @@ export function transfers(db: Db, limit = 60) {
 }
 
 export function clubList(db: Db) {
-  return db.rows<{ id: number; name: string; short: string; comp_id: number; level: number; budget: number; kits: string; stadium: string; city: string; coach: string | null }>('SELECT c.id, c.name, c.short, c.comp_id, c.level, c.budget, c.kits, c.stadium, c.city, co.name AS coach FROM club c LEFT JOIN coach co ON co.club_id = c.id WHERE c.comp_id IN (1,2) ORDER BY c.comp_id, c.level DESC').map((c) => ({ ...c, kit: JSON.parse(c.kits).home, kits: undefined }));
+  return db.rows<{ id: number; name: string; short: string; comp_id: number; level: number; budget: number; kits: string; stadium: string; city: string; coach: string | null }>(`SELECT c.id, c.name, c.short, c.comp_id, c.level, c.budget, c.kits, c.stadium, c.city, co.name AS coach FROM club c LEFT JOIN coach co ON co.club_id = c.id WHERE c.comp_id IN (1,2${getWorld(db).third ? ',4,6' : ''}) ORDER BY c.comp_id, c.level DESC`).map((c) => ({ ...c, kit: JSON.parse(c.kits).home, kits: undefined }));
 }
 
 export function clubInfo(db: Db, clubId: number) {
@@ -559,7 +573,7 @@ export function cupView(db: Db, comp = 3) {
   const fx = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND (comp_id = 3 OR label IS NOT NULL) ORDER BY round, id', [u.season, comp]);
   const rounds: { name: string; games: FixtureView[] }[] = [];
   for (const f of fx) {
-    const name = f.label ?? CUP_ROUND_NAME[f.round - 1]!;
+    const name = comp === 13 && f.round <= 3 ? `Jornada ${f.round}` : f.label ?? CUP_ROUND_NAME[f.round - 1]!;
     let r = rounds.find((x) => x.name === name);
     if (!r) rounds.push((r = { name, games: [] }));
     r.games.push(fixtureView(db, f));
@@ -660,7 +674,7 @@ export function loans(db: Db) {
   const played = Number(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM fixture WHERE season = ? AND played = 1 AND (home_id = ? OR away_id = ?)', [u.season, me, me])[0]!.n);
   return {
     window: windowOpen(u.day),
-    out: out.map((p) => { const s = stat(p.id); return { ...view(p), at: p.loan_ext ?? p.at ?? '—', ext: !!p.loan_ext, live: p.comp === 1 || p.comp === 2, gp: s.gp, mins: s.mins ?? 0, goals: s.g ?? 0, rating: s.r }; }),
+    out: out.map((p) => { const s = stat(p.id); return { ...view(p), at: p.loan_ext ?? p.at ?? '—', ext: !!p.loan_ext, live: p.comp === 1 || p.comp === 2 || (isThird(p.comp ?? 0) && p.comp === getClub(db, me).comp_id), gp: s.gp, mins: s.mins ?? 0, goals: s.g ?? 0, rating: s.r }; }),
     inn: inn.map((p) => ({ ...view(p), of: p.of, opt: p.loan_opt })),
     cand: cand.filter((p) => (p.mins ?? 0) < Math.max(1, played) * 35).slice(0, 8).map((p) => ({ ...view(p), mins: p.mins ?? 0 })),
   };
@@ -699,4 +713,70 @@ export function recap(db: Db) {
     mine: { goals: best('SUM(m.goals)'), assists: best('SUM(m.assists)'), rating: best('AVG(m.rating)', 'HAVING SUM(m.minutes) > 900'), up: grow[0] && grow[0].d > 0 ? grow[0] : null, down: grow.length && grow[grow.length - 1]!.d < 0 ? grow[grow.length - 1]! : null },
     notes: db.rows<{ title: string }>("SELECT title FROM news WHERE kind = 'temporada' AND season = ? ORDER BY id LIMIT 40", [u.season]).map((n) => n.title).filter((t) => !/^(Campeones\.|Mejor |Máximo )|, campeón de /.test(t)),
   };
+}
+
+/* ---------------- versión 2.3: histórico, copas y selecciones ---------------- */
+export const clubHistory = (db: Db, clubId?: number) => clubHist(db, clubId ?? getUniverse(db)!.user_club_id!, (c) => compLabel(db, c));
+
+/** Copa, supercopas y copas de otros países de esta temporada. */
+export function cupsView(db: Db) {
+  const u = getUniverse(db)!, w = getWorld(db), me = u.user_club_id;
+  const comps = db.rows<{ id: number }>('SELECT DISTINCT comp_id AS id FROM fixture WHERE season = ? AND (comp_id IN (3, 8, 9, 13, 14) OR comp_id >= 300) ORDER BY comp_id', [u.season]).map((r) => r.id);
+  const mio = (c: number) => db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND (home_id = ? OR away_id = ?) ORDER BY round DESC, day DESC LIMIT 1', [u.season, c, me, me])[0];
+  const champ = (c: number, s: number) => { const id = Number(getSetting(db, c === 3 ? `cup_champ_${s}` : `champ_${c}_${s}`) ?? 0); return id ? getClub(db, id).name : null; };
+  const f = mio(3), bye = !f && (JSON.parse(getSetting(db, `cup_bye_${u.season}`) ?? '[]') as number[]).includes(me ?? -1);
+  let cup = '';
+  if (bye) cup = `Entras directamente en ${CUP_ROUND_NAME[Number(getSetting(db, `cup_first_${u.season}`) ?? 1)]!.toLowerCase()}.`;
+  else if (f) {
+    const win = f.played ? (f.hg! !== f.ag! ? (f.hg! > f.ag!) === (f.home_id === me) : (f.hp! > f.ap!) === (f.home_id === me)) : null, name = CUP_ROUND_NAME[f.round - 1]!;
+    cup = win === null ? `Tu próxima ronda: ${name.toLowerCase()}, el ${dayLabel(u.season, f.day)}.` : win ? (f.round === 6 ? '¡Campeones!' : `Has pasado ${name.toLowerCase()}.`) : `Eliminados en ${name.toLowerCase()}.`;
+  }
+  return {
+    comps: comps.map((c) => ({ id: c, name: compLabel(db, c), champ: champ(c, u.season), last: champ(c, u.season - 1) })), cup,
+    prizes: CUP_PRIZE.map((v, i) => ({ name: i === 5 ? 'Ganar la final' : i === 4 ? 'Llegar a la final' : `Pasar ${CUP_ROUND_NAME[i]!.toLowerCase()}`, v: v * PRIZE })).slice(Math.max(0, Number(getSetting(db, `cup_first_${u.season}`) ?? 1) - 1)),
+    groups: comps.includes(CWC) ? cwcGroups(db, u.season) : [], cwcNext: u.season + ((4 - (u.season % 4)) % 4) + 1,
+    final: w.cupFinal, super: comps.includes(SUPER) ? null : 'La Supercopa empieza la próxima temporada.',
+  };
+}
+
+const flat = (f: NFix, season: number) => ({ id: f.id, date: dayLabel(season, f.day), h: f.h, a: f.a, hn: nationName(f.h), an: nationName(f.a), hg: f.hg, ag: f.ag, hp: f.hp, ap: f.ap, goals: f.goals ? (JSON.parse(f.goals) as [string, number | null, string, number, string][]) : [] });
+/** Selecciones: competiciones de esta temporada, grupos, cuadro, goleadores, los tuyos y campeones. */
+export function nationsView(db: Db, comp: string | null, code: string | null) {
+  const u = getUniverse(db)!, S = u.season, me = u.user_club_id;
+  const comps = db.rows<{ comp: string; a: number; b: number; left: number }>('SELECT comp, MIN(day) AS a, MAX(day) AS b, SUM(played = 0) AS left FROM nfix WHERE season = ? GROUP BY comp ORDER BY comp = \'AM\', MIN(day), comp', [S]).map((c) => ({ id: c.comp, name: NCOMP[c.comp]!.name, short: NCOMP[c.comp]!.short, from: dayLabel(S, c.a), to: dayLabel(S, c.b), left: c.left }));
+  // de entrada, la que se está jugando (o la próxima), empezando por las más importantes
+  const RANK = ['WC', 'EU', 'CA', 'NL', 'EQ', 'WQ', 'AN', 'AC', 'GC', 'AQ', 'AM'], soon = new Map(db.rows<{ comp: string; d: number }>('SELECT comp, MIN(day) AS d FROM nfix WHERE season = ? AND played = 0 GROUP BY comp', [S]).map((r) => [r.comp, r.d]));
+  const cur = comps.find((c) => c.id === comp) ?? [...comps].sort((a, b) => Math.round(((soon.get(a.id) ?? 900) - (soon.get(b.id) ?? 900)) / 12) || RANK.indexOf(a.id) - RANK.indexOf(b.id))[0] ?? null;
+  const fx = cur ? db.rows<NFix>('SELECT * FROM nfix WHERE season = ? AND comp = ? ORDER BY day, id', [S, cur.id]) : [];
+  const groups = [...new Set(fx.filter((f) => f.grp).map((f) => f.grp!))].sort((a, b) => a.localeCompare(b)).map((g) => ({ name: g, rows: nTable(db, S, cur!.id, g).map((r) => ({ ...r, name: nationName(r.code) })) }));
+  const ko: { name: string; games: ReturnType<typeof flat>[] }[] = [];
+  for (const f of fx) if (f.label) { let r = ko.find((x) => x.name === f.label); if (!r) ko.push((r = { name: f.label, games: [] })); r.games.push(flat(f, S)); }
+  const days = [...new Set(fx.filter((f) => f.played).map((f) => f.day))], last = days[days.length - 1], next = fx.find((f) => !f.played)?.day;
+  const scorers = cur ? db.rows<{ id: number; short: string; nat: string; club_id: number | null; club: string | null; gp: number; goals: number; assists: number }>('SELECT p.id, p.short, n.nat, p.club_id, c.short AS club, n.gp, n.goals, n.assists FROM nstat n JOIN player p ON p.id = n.player_id LEFT JOIN club c ON c.id = p.club_id WHERE n.season = ? AND n.comp = ? AND n.goals + n.assists > 0 ORDER BY n.goals DESC, n.assists DESC, n.gp LIMIT 15', [S, cur.id]).map((r) => ({ ...r, nat: nationName(r.nat), me: r.club_id === me })) : [];
+  const call = callUps(db, S), called = new Set([...call.values()].flat().filter((p) => p.club_id === me).map((p) => p.id));
+  const mine = db.rows<{ id: number; short: string; nationality: string; gp: number | null; goals: number | null; assists: number | null; cs: number | null; sgp: number | null; sg: number | null }>(
+    `SELECT p.id, p.short, p.nationality, SUM(n.gp) AS gp, SUM(n.goals) AS goals, SUM(n.assists) AS assists, SUM(n.cs) AS cs, SUM(CASE WHEN n.season = ? THEN n.gp ELSE 0 END) AS sgp, SUM(CASE WHEN n.season = ? THEN n.goals ELSE 0 END) AS sg
+     FROM player p LEFT JOIN nstat n ON n.player_id = p.id WHERE p.club_id = ? AND p.retired = 0 GROUP BY p.id ORDER BY gp DESC, p.ovr DESC`, [S, S, me]).filter((p) => p.gp || called.has(p.id)).map((p) => ({ ...p, nat: nationName(p.nationality), gp: p.gp ?? 0, goals: p.goals ?? 0, assists: p.assists ?? 0, cs: p.cs ?? 0, sgp: p.sgp ?? 0, sg: p.sg ?? 0, called: called.has(p.id) }));
+  const champs = db.rows<{ key: string; value: string }>("SELECT key, value FROM settings WHERE key LIKE 'nchamp_%'").map((r) => { const [, c, y] = r.key.split('_'); return { comp: NCOMP[c!]!.name, season: Number(y), who: nationName(r.value) }; }).sort((a, b) => b.season - a.season || a.comp.localeCompare(b.comp));
+  let nation = null;
+  if (code && NATIONS.has(code)) {
+    const sq = call.get(code) ?? [];
+    const st = new Map(db.rows<{ id: number; gp: number; g: number }>('SELECT player_id AS id, SUM(gp) AS gp, SUM(goals) AS g FROM nstat WHERE nat = ? GROUP BY player_id', [code]).map((r) => [r.id, r]));
+    const clubs = new Map(db.rows<{ id: number; short: string }>('SELECT id, short FROM club').map((c) => [c.id, c.short]));
+    nation = {
+      code, name: nationName(code), level: Math.round(nationLevel(code, sq)), rank: [...NATIONS.keys()].map((c) => ({ c, l: nationLevel(c, call.get(c)) })).sort((a, b) => b.l - a.l).findIndex((x) => x.c === code) + 1,
+      squad: sq.map((p) => ({ id: p.id, short: p.short, pos: p.pos as Pos, ovr: p.ovr, age: p.age, club: p.club_id ? clubs.get(p.club_id) ?? '' : 'Libre', me: p.club_id === me, gp: st.get(p.id)?.gp ?? 0, g: st.get(p.id)?.g ?? 0 })).sort((a, b) => POS_ORDER[a.pos] - POS_ORDER[b.pos] || b.ovr - a.ovr),
+      games: db.rows<NFix>('SELECT * FROM nfix WHERE season = ? AND (h = ? OR a = ?) ORDER BY day', [S, code, code]).map((f) => ({ ...flat(f, S), comp: NCOMP[f.comp]!.short })),
+    };
+  }
+  return { comps, cur, groups, ko, last: last !== undefined && last !== null ? { date: dayLabel(S, last), games: fx.filter((f) => f.day === last && f.played).map((f) => flat(f, S)) } : null, next: next !== undefined ? { date: dayLabel(S, next), games: fx.filter((f) => f.day === next).map((f) => flat(f, S)) } : null, scorers, mine, champs, nation, codes: [...NATIONS.values()].map((n) => [n.code, n.name] as [string, string]).sort((a, b) => a[1].localeCompare(b[1])) };
+}
+/** Si hay parón ahora mismo o justo antes de tu próximo partido. */
+function breakInfo(db: Db, day: number, season: number, next: number | null, me: number) {
+  const b = BREAKS.find(([a, z]) => day <= z && (day >= a - 6) && (next === null || next > a));
+  if (!b) return null;
+  const nats = db.rows<{ h: string; a: string }>('SELECT h, a FROM nfix WHERE season = ? AND day BETWEEN ? AND ?', [season, b[0], b[1]]).flatMap((r) => [r.h, r.a]);
+  if (!nats.length) return null;
+  const who = [...callUps(db, season, [...new Set(nats)]).values()].flat().filter((p) => p.club_id === me).map((p) => ({ id: p.id, short: p.short, nat: nationName(p.nationality) }));
+  return { from: dayLabel(season, b[0]), to: dayLabel(season, b[1]), on: day >= b[0], who };
 }

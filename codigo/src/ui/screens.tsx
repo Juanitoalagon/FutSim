@@ -13,6 +13,7 @@ import {
 import type { Kit } from '../core/clubs';
 import { zonePos } from '../core/attributes';
 import { Face } from './face';
+import { CupsScreen, NationsScreen, ShirtPicker, ShirtTools, flag } from './world';
 import { CoachPlan, LoadTag, LoansView, PlayerTraining, Recap, WatchView } from './career';
 
 /* ================= Inicio ================= */
@@ -24,6 +25,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
   const [msg, setMsg] = useState<string | null>(null);
   const [season, setSeason] = useState(false);
   const [plan, setPlan] = useState(false);
+  const w = useWorld();
   if (!data) return <Loading error={error} />;
   const today = data.next && data.next.day === data.universe.day && !data.next.played;
   const advance = async (mode: 'match' | 'day' | 'week') => {
@@ -125,7 +127,10 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
       ) : (
         <section className="hero">
           <p>No te quedan partidos esta temporada.</p>
-          <button onClick={() => advance('match')} disabled={!!busy}>Continuar hasta el final</button>
+          <div className="row">
+            <button onClick={() => advance('match')} disabled={!!busy}>Continuar hasta el final</button>
+            <button className="sec" onClick={() => advance('week')} disabled={!!busy}>Una semana</button>
+          </div>
         </section>
       )}
       {busy && <p className="muted busyline">{busy}</p>}
@@ -134,6 +139,12 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
         <section className="closing tap" onClick={() => nav.tab('mercado')}>
           <b>{data.closes === 0 ? 'Hoy cierra el mercado' : data.closes === 1 ? 'El mercado cierra mañana' : `El mercado cierra en ${data.closes} días`}</b>
           <span className="small">Si te falta alguien, es ahora. Toca para ir al Mercado.</span>
+        </section>
+      )}
+      {data.pause && (
+        <section className="pausebox small tap" onClick={() => nav.nations()}>
+          <b>{data.pause.on ? `Parón de selecciones hasta el ${data.pause.to.replace(/ \d{4}$/, '')}` : `Parón de selecciones desde el ${data.pause.from.replace(/ \d{4}$/, '')}`}</b>
+          <p className="muted">{data.pause.who.length ? `Se van: ${data.pause.who.map((p) => `${p.short} (${p.nat})`).join(', ')}.` : 'No se va ninguno de los tuyos.'}</p>
         </section>
       )}
       {data.talks.map((t) => <Talk key={t.id} t={t} nav={nav} onSay={(m) => { setMsg(m); reload(); }} />)}
@@ -159,17 +170,18 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
 
       <section>
         <h3>Clasificación</h3>
-        <div className="lineup">
-          {data.table.map((r) => (
-            <div key={r.club_id} className={`lrow tap ${r.club_id === c.id ? 'me' : ''}`} onClick={() => nav.club(r.club_id)}>
-              <span className="num">{r.pos}</span>
-              <span className="nm">{r.name}</span>
-              <span className="small muted">{r.pj} PJ</span>
-              <span className="small">{r.gf - r.gc > 0 ? '+' : ''}{r.gf - r.gc}</span>
-              <b>{r.pts}</b>
-            </div>
-          ))}
-        </div>
+        <table className="minitbl">
+          <thead><tr><th>#</th><th>Equipo</th><th>PJ</th><th>DG</th><th>Pts</th><th>Racha</th></tr></thead>
+          <tbody>
+            {data.table.flatMap((r, i) => [
+              ...(i && r.pos !== data.table[i - 1]!.pos + 1 ? [<tr key={`c${r.pos}`} className="cutrow"><td colSpan={6}>···</td></tr>] : []),
+              <tr key={r.club_id} className={r.club_id === c.id ? 'me' : ''} onClick={() => nav.club(r.club_id)}>
+                <td><span className={`zone ${w ? zoneOf(w, c.comp, r.pos, data.tableSize) : ''}`}>{r.pos}</span></td><td>{r.name}</td><td>{r.pj}</td><td>{r.gf - r.gc > 0 ? '+' : ''}{r.gf - r.gc}</td><td><b>{r.pts}</b></td><td><Form f={r.form} /></td>
+              </tr>,
+            ])}
+          </tbody>
+        </table>
+        <button className="sec small-btn" onClick={() => nav.tab('competicion')}>Ver la clasificación entera</button>
         <p className="small muted">Objetivo de la directiva: <b>{data.objective.text}</b>. No te van a despedir: si lo superas, más presupuesto; si no, menos.</p>
       </section>
 
@@ -227,7 +239,7 @@ export function FixtureList({ list, me, onOpen }: { list: FixtureView[]; me?: nu
         const res = f.played && me ? (f.home.id === me ? f.hg! - f.ag! : f.ag! - f.hg!) : null;
         return (
           <div key={f.id} className={`fx ${f.played ? 'tap' : ''} ${f.home.id === me || f.away.id === me ? 'me' : ''}`} onClick={() => f.played && onOpen(f.id)}>
-            <span className="fd small muted">{f.date}<br /><span className={`compbadge c${f.comp < 100 ? f.comp : 4}`}>{f.comp === 1 ? '1ª' : f.comp === 2 ? '2ª' : f.comp === 3 ? 'Copa' : f.comp === 10 ? 'UCL' : f.comp === 11 ? 'UEL' : f.comp === 12 ? 'UECL' : f.compName}</span></span>
+            <span className="fd small muted">{f.date}<br /><span className={`compbadge c${f.comp < 100 ? f.comp : 4}`}>{f.comp === 1 ? '1ª' : f.comp === 2 ? '2ª' : f.comp === 3 ? 'Copa' : f.comp === 8 ? 'Superc.' : f.comp === 9 ? 'Superc.' : f.comp === 13 ? 'M. Clubes' : f.comp === 14 ? 'Interc.' : f.comp === 10 ? 'UCL' : f.comp === 11 ? 'UEL' : f.comp === 12 ? 'UECL' : f.compName}</span></span>
             <span className="fh"><Shirt kit={f.home.kit} size={16} /> {f.home.short}</span>
             <span className={`fs ${res === null ? '' : res > 0 ? 'win' : res < 0 ? 'loss' : 'draw'}`}>{f.played ? `${f.hg}-${f.ag}${f.hp !== null ? ` (${f.hp}-${f.ap})` : ''}` : '–'}</span>
             <span className="fa">{f.away.short} <Shirt kit={f.away.kit} size={16} /></span>
@@ -240,9 +252,10 @@ export function FixtureList({ list, me, onOpen }: { list: FixtureView[]; me?: nu
 
 /* ================= Plantilla ================= */
 type SquadRow = ReturnType<typeof import('../core/queries').squad>[number];
-export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
+export function SquadScreen({ clubId, nav, mine }: { clubId: number; nav: Nav; mine?: boolean }) {
   const { data, error } = useData<SquadRow[]>('squad', { clubId }, [clubId]);
   const [view, setView] = useSticky<'gen' | 'stats' | 'card' | 'contr'>('squadView', 'gen');
+  const [msg, setMsg] = useState<string | null>(null);
   const w = useWorld();
   if (!data) return <Loading error={error} />;
   const base: Col<SquadRow>[] = [
@@ -281,6 +294,8 @@ export function SquadScreen({ clubId, nav }: { clubId: number; nav: Nav }) {
       <Tabs value={view} onChange={setView} small options={[['gen', 'General'], ['stats', 'Estadísticas'], ['card', 'Carta'], ['contr', 'Contratos']]} />
       <Table id={`squad-${view}`} cols={cols[view]!} rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} />
       <p className="small muted">{data.length} jugadores{w?.extLimit ? ` · extracomunitarios: ${data.filter((p) => p.cupo === 'EXT').length} (máx. ${w.extLimit} en el once)` : ''} · media de edad {f1(data.reduce((s, p) => s + p.age, 0) / Math.max(1, data.length))}</p>
+      {mine && <ShirtTools onMsg={setMsg} />}
+      <Toast text={msg} />
     </div>
   );
 }
@@ -295,6 +310,7 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
   const [zone, setZone] = useState<string | null>(null);
   const [field, setField] = useState(false);
   const [allG, setAllG] = useState(false);
+  const [num, setNum] = useState(false);
   if (!data) return <Loading error={error} />;
   const p = data;
   const isGk = p.positions[0] === 'GK';
@@ -323,7 +339,8 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
           </div>
           <div className="pbody"><b>{p.height} cm</b> · {p.foot === 'I' ? 'Zurdo' : 'Diestro'} · Pierna mala {p.weakFoot}/5</div>
           <div className="small muted">
-            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt ? ` · dorsal ${p.shirt}` : ''}{p.made !== null ? ' · inventado' : ''}
+            {p.club ? <span className="tap link" onClick={() => nav.club(p.club!.id)}>{p.club.name}</span> : 'Agente libre'}{p.shirt && !(p.mine && !p.mineAway) ? ` · dorsal ${p.shirt}` : ''}{p.made !== null ? ' · inventado' : ''}
+            {p.mine && !p.mineAway && <button className="shirtbtn" onClick={() => setNum(true)}>Dorsal {p.shirt ?? '—'} · cambiar</button>}
           </div>
         </div>
       </div>
@@ -336,6 +353,7 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
         <div><div className="kv">{p.contract + 1}</div><div className="kk">Fin contrato</div></div>
         <div><div className="kv">{p.pot}</div><div className="kk">Potencial</div></div>
       </div>
+      {num && <ShirtPicker pid={p.id} name={p.short} now={p.shirt} onClose={() => setNum(false)} onDone={(t, ok) => { setNum(false); setMsg({ t, ok }); reload(); }} />}
       <PlayerActions p={p} onMsg={(t, ok) => { setMsg({ t, ok }); reload(); notifyChange(); }} />
       <Tabs value={tab} onChange={setTab} small options={[['sum', 'Resumen'], ['attr', 'Atributos'], ['games', 'Partidos'], ...(canTrain ? [['train', 'Entrenar'] as ['train', string]] : [])]} />
       {tab === 'sum' && (
@@ -436,6 +454,14 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
             </div>
             {p.games.length > 6 && <button className="sec" onClick={() => setAllG(!allG)}>{allG ? 'Ver menos' : `Ver los ${p.games.length}`}</button>}
           </section>
+          {(p.intl.length > 0 || p.calledUp) && <section>
+            <h3>{flag(p.nat)} Con {p.nation}</h3>
+            <p className="small muted">{p.calledUp ? 'Está entre los convocados ahora mismo.' : 'Ahora mismo no va convocado.'}</p>
+            {p.intl.length > 0 && <>
+              <div className="pyear"><div><b>{p.intl.reduce((t, r) => t + r.gp, 0)}</b><small>partidos</small></div>{isGk ? <div><b>{p.intl.reduce((t, r) => t + r.cs, 0)}</b><small>porterías a 0</small></div> : <div><b>{p.intl.reduce((t, r) => t + r.goals, 0)}</b><small>goles</small></div>}<div><b>{p.intl.reduce((t, r) => t + r.assists, 0)}</b><small>asistencias</small></div></div>
+              <table className="mini"><tbody>{p.intl.slice(0, 14).map((r) => <tr key={`${r.season}${r.comp}`}><td>{r.name} <small className="muted">{seasonLabel(r.season)}</small></td><td>{r.gp} PJ</td><td>{isGk ? `${r.cs} a 0` : `${r.goals} g`}</td></tr>)}</tbody></table>
+            </>}
+          </section>}
           {p.seasons.length > 0 && <section>
             <h3>Por competición</h3>
             <Table id="pseasons" rows={p.seasons} rowKey={(r) => `${r.season}-${r.comp_id}-${r.club}`} cols={[
@@ -653,21 +679,27 @@ export type WorldInfo = ReturnType<typeof import('../core/queries').worldInfo>;
 export function useWorld() {
   return useData<WorldInfo>('world', {}, []).data;
 }
-export function CompetitionScreen({ nav, myComp, myEuro }: { nav: Nav; myComp: number; myEuro: number | null }) {
+export function CompetitionScreen({ nav, myComp, myEuro, myId }: { nav: Nav; myComp: number; myEuro: number | null; myId: number }) {
   const [comp, setComp] = useSticky<number>('comp', myComp);
+  const [nat, setNat] = useSticky<boolean>('compNat', false);
   const [view, setView] = useSticky<'table' | 'results' | 'leaders' | 'teams' | 'xi'>('compView', 'table');
   const w = useWorld();
   if (!w) return <Loading />;
   const tabs: [string, string][] = [['1', w.l1Short]];
   if (w.hasL2 && w.l2Short) tabs.push(['2', w.l2Short]);
-  tabs.push(['3', w.cupShort]);
+  const isThird = !!w.third && (comp === 4 || comp === 6);
+  if (w.third) tabs.push([isThird ? String(comp) : 't', '1ª Federación']);
+  tabs.push(['3', 'Copas']);
+  tabs.push(['n', 'Selecciones']);
   const isEuro = comp >= 10 && comp <= 12;
   if (w.euroComps.length) tabs.push([isEuro ? String(comp) : 'e', 'Europa']);
   if (w.foreign.length) tabs.push([comp >= 100 ? String(comp) : 'f', 'Otras ligas']);
   const isForeign = comp >= 100;
   return (
     <div>
-      <Tabs value={String(comp)} onChange={(v) => setComp(v === 'f' ? w.foreign[0]!.id : v === 'e' ? myEuro ?? 10 : Number(v))} options={tabs} />
+      <Tabs value={nat ? 'n' : String(comp)} onChange={(v) => { setNat(v === 'n'); if (v !== 'n') setComp(v === 'f' ? w.foreign[0]!.id : v === 'e' ? myEuro ?? 10 : v === 't' ? (myComp === 6 ? 6 : 4) : Number(v)); }} options={tabs} />
+      {nat ? <NationsScreen nav={nav} /> : <>
+      {isThird && <Tabs value={String(comp)} onChange={(v) => setComp(Number(v))} small options={[['4', 'Grupo 1'], ['6', 'Grupo 2']]} />}
       {isForeign && (
         <select value={comp} onChange={(e) => setComp(Number(e.target.value))}>
           {w.foreign.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -680,7 +712,12 @@ export function CompetitionScreen({ nav, myComp, myEuro }: { nav: Nav; myComp: n
           {view === 'results' && <RoundsView comp={comp} nav={nav} />}
           <p className="small muted">Liga simulada en modo rápido (resultados sin estadísticas de jugadores). Sus jugadores están en el mercado.</p>
         </>
-      ) : isEuro ? <EuroScreen w={w} comp={comp} setComp={setComp} nav={nav} /> : comp === 3 ? <CupScreen nav={nav} w={w} /> : (
+      ) : isEuro ? <EuroScreen w={w} comp={comp} setComp={setComp} nav={nav} /> : comp === 3 ? <CupsScreen nav={nav} list={(g) => <FixtureList list={g} me={myId} onOpen={nav.match} />} /> : isThird && comp !== myComp ? (
+        <>
+          <Tabs value={view === 'results' ? view : 'table'} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas']]} />
+          {view === 'results' ? <RoundsView comp={comp} nav={nav} /> : <TableView comp={comp} nav={nav} />}
+        </>
+      ) : (
         <>
           <Tabs value={view} onChange={setView} small options={[['table', 'Clasificación'], ['results', 'Jornadas'], ['leaders', 'Líderes'], ['xi', 'Once'], ['teams', 'Equipos']]} />
           {view === 'table' && <TableView comp={comp} nav={nav} />}
@@ -690,10 +727,22 @@ export function CompetitionScreen({ nav, myComp, myEuro }: { nav: Nav; myComp: n
           {view === 'xi' && <BestXI comp={comp} nav={nav} />}
         </>
       )}
+      </>}
     </div>
   );
 }
 
+/** Racha de los últimos partidos: victoria en verde, empate en gris y derrota en rojo. */
+export const Form = ({ f }: { f: string }) => <span className="form">{f.split('').map((c, i) => <i key={i} className={c}>{c}</i>)}</span>;
+/** Color de un puesto de la tabla: Europa, ascenso, play-off o descenso. */
+export function zoneOf(w: WorldInfo, comp: number, pos: number, n: number): string {
+  const [cl, el, co] = w.euro;
+  if (comp >= 10 && comp <= 12) return pos <= 8 ? 'ucl' : pos <= 24 ? 'uecl' : '';
+  if (comp >= 100) return pos === 1 ? 'ucl' : '';
+  if (comp === 1) return pos <= cl ? 'ucl' : pos <= cl + el ? 'uel' : pos <= cl + el + co ? 'uecl' : w.rel1 && pos > n - w.rel1 ? 'down' : '';
+  if (comp === 4 || comp === 6) return pos === 1 ? 'up' : pos <= 5 ? 'po' : pos > n - 5 ? 'down' : '';
+  return pos <= w.up2Direct ? 'up' : w.playoff && pos <= w.up2Direct + 4 ? 'po' : w.rel2 && pos > n - w.rel2 ? 'down' : '';
+}
 type TRow = ReturnType<typeof import('../core/queries').table>[number];
 function TableView({ comp, nav }: { comp: number; nav: Nav }) {
   const { data, error } = useData<TRow[]>('table', { comp }, [comp]);
@@ -702,11 +751,10 @@ function TableView({ comp, nav }: { comp: number; nav: Nav }) {
   const n = data.length;
   const [cl, el, co] = w.euro;
   const euro = comp >= 10 && comp <= 12;
-  const zone = (pos: number) => euro ? (pos <= 8 ? 'ucl' : pos <= 24 ? 'uecl' : '') : comp >= 100 ? (pos === 1 ? 'ucl' : '') : comp === 1
-    ? (pos <= cl ? 'ucl' : pos <= cl + el ? 'uel' : pos <= cl + el + co ? 'uecl' : w.rel1 && pos > n - w.rel1 ? 'down' : '')
-    : pos <= w.up2Direct ? 'up' : w.playoff && pos <= w.up2Direct + 4 ? 'po' : w.rel2 && pos > n - w.rel2 ? 'down' : '';
+  const zone = (pos: number) => zoneOf(w, comp, pos, n);
   const legend = euro ? 'Del 1 al 8, a octavos. Del 9 al 24, play-off. El resto, eliminados.' : comp >= 100 ? '' : comp === 1
     ? [cl ? `Champions (1-${cl})` : '', el ? `Europa League (${cl + 1}-${cl + el})` : '', co ? `Conference (${cl + el + co})` : '', el ? `el campeón de la ${w.cupShort}, a la Europa League` : '', w.rel1 ? `descenso (${n - w.rel1 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.'
+    : comp === 4 || comp === 6 ? 'Sube el primero. Del 2.º al 5.º, play-off por otra plaza. Los cinco últimos bajan a Segunda Federación.'
     : [`Ascenso directo (1-${w.up2Direct})`, w.playoff ? `play-off (${w.up2Direct + 1}-${w.up2Direct + 4})` : '', w.rel2 ? `descenso a ${w.pool} (${n - w.rel2 + 1}-${n})` : ''].filter(Boolean).join(', ') + '.';
   return (
     <>
@@ -721,8 +769,8 @@ function TableView({ comp, nav }: { comp: number; nav: Nav }) {
         { key: 'gc', label: 'GC', value: (r) => r.gc },
         { key: 'dg', label: 'DG', value: (r) => r.gf - r.gc },
         { key: 'pts', label: 'Pts', value: (r) => r.pts, render: (r) => <b>{r.pts}</b> },
-        ...(comp < 10 ? [{ key: 'xg', label: 'xG', value: (r: TRow) => r.xgf, render: (r: TRow) => f1(r.xgf) }, { key: 'xga', label: 'xGC', value: (r: TRow) => r.xga, render: (r: TRow) => f1(r.xga) }] : []),
-        { key: 'f', label: 'Racha', value: (r) => r.form, render: (r) => <span className="form">{r.form.split('').map((c, i) => <i key={i} className={c}>{c}</i>)}</span> },
+        ...(comp < 10 && data.some((r) => r.xgf > 0) ? [{ key: 'xg', label: 'xG', value: (r: TRow) => r.xgf, render: (r: TRow) => f1(r.xgf) }, { key: 'xga', label: 'xGC', value: (r: TRow) => r.xga, render: (r: TRow) => f1(r.xga) }] : []),
+        { key: 'f', label: 'Racha', value: (r) => r.form, render: (r) => <Form f={r.form} /> },
       ]} />
       {legend && <p className="small muted">{legend}</p>}
     </>
@@ -791,7 +839,6 @@ function TeamStatsView({ comp, nav }: { comp: number; nav: Nav }) {
   );
 }
 
-type Cup = ReturnType<typeof import('../core/queries').cupView>;
 function EuroScreen({ w, comp, setComp, nav }: { w: WorldInfo; comp: number; setComp: (c: number) => void; nav: Nav }) {
   const [view, setView] = useSticky<'table' | 'ko' | 'results'>('euroView', 'table');
   const c = w.euroComps.find((x) => x.id === comp);
@@ -866,22 +913,6 @@ function BestXI({ comp, nav }: { comp: number; nav: Nav }) {
         </div>
       )}
     </section>
-  );
-}
-
-function CupScreen({ nav, w }: { nav: Nav; w: WorldInfo }) {
-  const { data, error } = useData<Cup>('cup', {}, []);
-  if (!data) return <Loading error={error} />;
-  return (
-    <div>
-      {data.map((r) => (
-        <section key={r.name}>
-          <h3>{r.name}</h3>
-          <FixtureList list={r.games} onOpen={nav.match} />
-        </section>
-      ))}
-      <p className="small muted">Eliminatorias a partido único; en las primeras rondas juega en casa el de menor categoría. Si hay empate, prórroga y penaltis. Final en {w.cupFinal}.</p>
-    </div>
   );
 }
 

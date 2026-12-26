@@ -3,6 +3,10 @@ import { ATTR_KEYS, type AttrKey, type Foot, type Pos, ratingAt } from './attrib
 import { type Kit } from './clubs';
 import { type MPlayerIn, type MTeamIn, type MatchResult, setCalibration, simulateMatch } from './engine';
 import { EURO_IDS, buildEurope, euroProgress, isEuro, legInfo, euroDef } from './europe';
+import { buildCups, CUP_PRIZE, EURO_SUPER, SUPER, cupsProgress, isFCup, isSuper, pay } from './cups';
+import { BELOW, G1, G2, balance, isThird } from './lower';
+import { shirtsAuto, tidyShirts } from './shirts';
+import { buildNations, compactNations, nationsDay, nextNations } from './nations';
 import { type MatchJob, drive } from './simjob';
 import { boardObjective } from './objective';
 import { marketValue, marketWage, genPlayer } from './generate';
@@ -91,7 +95,7 @@ export function kitsOf(c: ClubRow): { home: Kit; away: Kit; style: Record<string
 /** Límite de extracomunitarios: solo existe en las competiciones de tu país y para sus clubes (en Europa, no). */
 export function extRule(db: Db, club: { comp_id: number }, comp?: number): { max: number; isExt: (p: SquadPlayer) => boolean } {
   const w = getWorld(db);
-  if (!w.extLimit || ![1, 2, 4].includes(club.comp_id) || (comp !== undefined && comp > 4)) return { max: 99, isExt: () => false };
+  if (!w.extLimit || !(club.comp_id <= 7) || (comp !== undefined && comp > 8)) return { max: 99, isExt: () => false };
   return { max: w.extLimit, isExt: (p) => cupoOf(p.nationality) === 'EXT' };
 }
 
@@ -245,12 +249,13 @@ export interface FixtureRow {
 
 export function isKnockout(f: FixtureRow) {
   if (isEuro(f.comp_id)) return !!f.label && !f.label.endsWith('ida');
-  return f.comp_id === 3 || (f.comp_id === 2 && !!f.label && f.label.startsWith('Play-off'));
+  if (f.comp_id === 13) return !f.label?.startsWith('Grupo');
+  return f.comp_id === 3 || isSuper(f.comp_id) || isFCup(f.comp_id) || ((f.comp_id === 2 || isThird(f.comp_id)) && !!f.label && f.label.startsWith('Play-off'));
 }
 
 /** Un partido listo para jugar. No toca la base de datos: se puede mandar a otro hilo. */
 /** Las finales se juegan en campo neutral. */
-export const isNeutral = (f: FixtureRow) => (f.comp_id === 3 && f.round === 6) || (isEuro(f.comp_id) && f.label === 'Final');
+export const isNeutral = (f: FixtureRow) => (f.comp_id === 3 && f.round === 6) || (isEuro(f.comp_id) && f.label === 'Final') || isSuper(f.comp_id);
 export type { MatchJob } from './simjob';
 export { drive, runJob } from './simjob';
 
@@ -309,7 +314,7 @@ export function saveResult(db: Db, f: FixtureRow, r: MatchResult, full: boolean)
     const tired = (st.minutes / 90) * (17 - row.stamina * 0.06);
     let ban = 0, cycle = false;
     // como en la vida real: las amarillas de liga se acumulan y a la quinta, un partido fuera (las de copa no cuentan)
-    const league = f.comp_id === 1 || f.comp_id === 2 || f.comp_id >= 100;
+    const league = f.comp_id === 1 || f.comp_id === 2 || isThird(f.comp_id) || (f.comp_id >= 100 && f.comp_id < 300);
     let yellows = row.yellows + (!league || (st.red && st.yellow >= 2) ? 0 : st.yellow);
     if (st.red) ban = st.yellow >= 2 ? 1 : rng.int(1, 3);
     else if (yellows >= 5) {
@@ -369,8 +374,8 @@ export interface DayReport {
   seasonEnded?: boolean;
 }
 
-/** Partidos que no se juegan con el motor: ligas extranjeras y los europeos en los que no estás. */
-const isQuick = (f: FixtureRow, user: number | null) => f.comp_id >= 100 || (isEuro(f.comp_id) && f.home_id !== user && f.away_id !== user);
+/** Partidos que no se juegan con el motor: ligas extranjeras, los europeos en los que no estás y la tercera categoría si no juegas en ese grupo. */
+const isQuick = (f: FixtureRow, user: number | null, myComp: number) => f.comp_id >= 100 || ((isEuro(f.comp_id) || f.comp_id === EURO_SUPER || f.comp_id === 13 || f.comp_id === 14) && f.home_id !== user && f.away_id !== user) || (isThird(f.comp_id) && f.comp_id !== myComp);
 
 /** Juega todos los partidos pendientes de un día (salvo el del usuario si se le pide parar). */
 export function* playDayG(db: Db, day: number, skipUser: boolean): Generator<MatchJob[], DayReport, MatchResult[]> {
@@ -378,7 +383,8 @@ export function* playDayG(db: Db, day: number, skipUser: boolean): Generator<Mat
   const mode = getWorld(db).mode;
   const fx = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND day = ? AND played = 0', [u.season, day]);
   let userResult: DayReport['userResult'];
-  const quick = fx.filter((f) => isQuick(f, u.user_club_id));
+  const myComp = u.user_club_id ? getClub(db, u.user_club_id).comp_id : 0;
+  const quick = fx.filter((f) => isQuick(f, u.user_club_id, myComp));
   if (quick.length) {
     transaction(db, () => {
       const lv = new Map(db.rows<{ id: number; level: number }>('SELECT id, level FROM club').map((c) => [c.id, c.level]));
@@ -387,7 +393,7 @@ export function* playDayG(db: Db, day: number, skipUser: boolean): Generator<Mat
       }
     });
   }
-  const list = fx.filter((f) => !isQuick(f, u.user_club_id) && !(skipUser && (f.home_id === u.user_club_id || f.away_id === u.user_club_id)));
+  const list = fx.filter((f) => !isQuick(f, u.user_club_id, myComp) && !(skipUser && (f.home_id === u.user_club_id || f.away_id === u.user_club_id)));
   if (list.length) {
     const jobs = list.map((f) => {
       const { home, away } = teamsFor(db, f);
@@ -456,11 +462,13 @@ export function dailyUpdate(db: Db, fromDay: number, toDay: number) {
   rest(db, days, me0);
   db.exec('UPDATE player SET injury_days = MAX(0, injury_days - ?) WHERE injury_days > 0', [days]);
   // la moral vuelve poco a poco a lo normal; con un entrenador que motiva, lo normal es más alto
-  db.exec('UPDATE player SET morale = morale + (48 + 0.2 * COALESCE((SELECT motivation FROM coach WHERE coach.club_id = player.club_id LIMIT 1), 60) - morale) * ? WHERE club_id IN (SELECT id FROM club WHERE comp_id IN (1, 2))', [1 - Math.pow(0.97, days)]);
+  db.exec('UPDATE player SET morale = morale + (48 + 0.2 * COALESCE((SELECT motivation FROM coach WHERE coach.club_id = player.club_id LIMIT 1), 60) - morale) * ? WHERE club_id IN (SELECT id FROM club WHERE comp_id IN (1, 2, 4, 6))', [1 - Math.pow(0.97, days)]);
   const u = getUniverse(db)!;
   monthly(db, u, fromDay, toDay);
   for (let d = fromDay + 1; d <= toDay; d++) {
     const rng = new Rng(mixSeed(u.seed, u.season * 1000 + d));
+    db.exec('UPDATE universe SET day = ?', [d]);
+    nationsDay(db, u.season, d, u.seed);
     aiMarketDay(db, u.season, d, rng);
     // enero: renovaciones, descartes y gente que acaba contrato
     if (d === 150) { winterRenewals(db, rng, u.user_club_id); markSurplus(db, rng, u.user_club_id); }
@@ -488,8 +496,11 @@ export function afterMatchDay(db: Db, day: number) {
   const clubsToday = db.rows<{ id: number }>('SELECT home_id AS id FROM fixture WHERE season = ? AND day = ? UNION SELECT away_id FROM fixture WHERE season = ? AND day = ?', [u.season, day, u.season, day]).map((r) => r.id);
   if (clubsToday.length) db.exec(`UPDATE player SET ban = MAX(0, ban - 1) WHERE ban > 0 AND club_id IN (${clubsToday.join(',')}) AND id NOT IN (SELECT player_id FROM pmatch p JOIN fixture f ON f.id = p.fixture_id WHERE f.season = ? AND f.day = ?)`, [u.season, day]);
   cupProgress(db, u);
-  playoffProgress(db, u);
+  playoffProgress(db, u, 2);
+  playoffProgress(db, u, G1);
+  playoffProgress(db, u, G2);
   euroProgress(db, u);
+  cupsProgress(db, u);
 }
 
 function cupProgress(db: Db, u: Universe) {
@@ -512,14 +523,22 @@ function cupProgress(db: Db, u: Universe) {
       if (r + 1 < 6 && (ca.comp_id > ch.comp_id || (ca.comp_id === ch.comp_id && ca.level < ch.level))) [h, a] = [a, h];
       db.exec('INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,?)', [u.season, 3, r + 1, CUP_DAYS[r]!, h, a, Math.floor(rng.next() * 2 ** 31), cupRoundName(r + 1, null)]);
     }
-    if (u.user_club_id && pool.includes(u.user_club_id)) addNews(db, 'copa', `${w.cup}: sorteo de ${cupRoundName(r + 1, null).toLowerCase()}`, 'Ya conoces a tu rival. Mira el calendario.');
+    // dinero por pasar de ronda
+    const cash = pay(db, winners, CUP_PRIZE[r - 1]!, w.cupShort);
+    const me = u.user_club_id;
+    if (me && pool.includes(me)) {
+      const next = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = 3 AND round = ? AND (home_id = ? OR away_id = ?)', [u.season, r + 1, me, me])[0];
+      const riv = next ? getClub(db, next.home_id === me ? next.away_id : next.home_id) : null, name = cupRoundName(r + 1, null);
+      addNews(db, 'copa', `${w.cup}: ${winners.includes(me) ? 'estás en' : 'entras en'} ${name === 'Final' ? 'la final' : name.toLowerCase()}`, `${riv ? `Te toca ${r + 1 === 6 ? `contra el ${riv.name}, en ${w.cupFinal}` : next!.home_id === me ? `en casa contra el ${riv.name}` : `en el campo del ${riv.name}`}, el ${dayLabel(u.season, next!.day)}.` : ''}${cash}`);
+    } else if (me && fx.some((f) => f.home_id === me || f.away_id === me)) addNews(db, 'copa', `Eliminados de la ${w.cup}`, `Se acabó en ${cupRoundName(r, null).toLowerCase()}.`);
   }
   const fin = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = 3 AND round = 6 AND played = 1', [u.season])[0];
   if (fin && !getSetting(db, `cup_champ_${u.season}`)) {
     const wn = winnerOf(fin);
     setSetting(db, `cup_champ_${u.season}`, String(wn));
     const name = getClub(db, wn).name;
-    addNews(db, 'titulo', `${name}, campeón de la ${w.cup}`, wn === u.user_club_id ? '¡Enhorabuena! Un título para la historia del club.' : `Final disputada en ${w.cupFinal}.`);
+    const cash = pay(db, [wn], CUP_PRIZE[5]!, w.cupShort);
+    addNews(db, 'titulo', `${name}, campeón de la ${w.cup}`, wn === u.user_club_id ? `¡Enhorabuena! Un título para la historia del club, y plaza en la Supercopa.${cash}` : `Final disputada en ${w.cupFinal}.`);
   }
 }
 
@@ -529,33 +548,43 @@ export function winnerOf(f: FixtureRow): number {
   return (f.hp ?? 0) >= (f.ap ?? 0) ? f.home_id : f.away_id;
 }
 
-function playoffProgress(db: Db, u: Universe) {
-  if (!getWorld(db).playoff) return;
-  const R = regularRounds(db, u.season, 2);
+/** Filiales: solo pueden subir si su primer equipo está en Primera. */
+const PARENT: [RegExp, string][] = [[/Real Madrid Castilla/, 'Real Madrid'], [/Bilbao Athletic/, 'Athletic'], [/Atlético Madrileño/, 'Atlético'], [/Deportivo Fabril/, 'Deportivo'], [/Villarreal B/, 'Villarreal'], [/Bar[cç]a Atl/, 'Barcelona'], [/Betis Deportivo/, 'Betis'], [/Sevilla Atl/, 'Sevilla'], [/Real Sociedad (B|II)/, 'Real Sociedad'], [/Celta (B|Fortuna)/, 'Celta']];
+function canGoUp(db: Db, id: number, name: string): boolean {
+  if (!isReserve(name)) return true;
+  const p = PARENT.find(([re]) => re.test(name))?.[1];
+  if (!p) return false;
+  return db.rows('SELECT 1 FROM club WHERE id != ? AND comp_id = 1 AND name IN (?, ?)', [id, p, `Real ${p}`]).length > 0;
+}
+function playoffProgress(db: Db, u: Universe, comp: number) {
+  const w = getWorld(db);
+  if (comp === 2 ? !w.playoff : !w.third) return;
+  const R = regularRounds(db, u.season, comp);
   if (!R) return;
-  const left = db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM fixture WHERE season = ? AND comp_id = 2 AND label IS NULL AND played = 0', [u.season])[0]!.n;
+  const left = db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM fixture WHERE season = ? AND comp_id = ? AND label IS NULL AND played = 0', [u.season, comp])[0]!.n;
   if (Number(left) > 0) return;
-  const semis = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = 2 AND round = ?', [u.season, R + 1]);
-  const rng = new Rng(mixSeed(u.seed, u.season * 31));
+  const semis = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND round = ?', [u.season, comp, R + 1]);
+  const rng = new Rng(mixSeed(u.seed, u.season * 31 + (comp === 2 ? 0 : comp)));
   if (!semis.length) {
-    const t = standings(db, u.season, 2);
-    const q = t.filter((r) => !isReserve(r.name));
-    const s = (i: number) => q[i]!.club_id;
+    const t = standings(db, u.season, comp);
+    // en Segunda suben dos y juegan del 3.º al 6.º; en la tercera categoría sube el primero y juegan del 2.º al 5.º
+    const q = t.filter((r) => (comp === 2 ? !isReserve(r.name) : canGoUp(db, r.club_id, r.name)));
+    const s = (i: number) => q[i - (comp === 2 ? 0 : 1)]!.club_id;
     const d = Math.max(PLAYOFF_DAYS[0]!, lastDay(db, u.season) + 4);
-    db.exec("INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,'Play-off: semifinal')", [u.season, 2, R + 1, d, s(2), s(5), Math.floor(rng.next() * 2 ** 31)]);
-    db.exec("INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,'Play-off: semifinal')", [u.season, 2, R + 1, d, s(3), s(4), Math.floor(rng.next() * 2 ** 31)]);
+    db.exec("INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,'Play-off: semifinal')", [u.season, comp, R + 1, d, s(2), s(5), Math.floor(rng.next() * 2 ** 31)]);
+    db.exec("INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,'Play-off: semifinal')", [u.season, comp, R + 1, d, s(3), s(4), Math.floor(rng.next() * 2 ** 31)]);
     if ([s(2), s(3), s(4), s(5)].includes(u.user_club_id ?? -1)) addNews(db, 'playoff', 'Jugarás el play-off de ascenso', 'Semifinal a partido único en casa del mejor clasificado.');
     return;
   }
   if (semis.some((f) => !f.played)) return;
-  const fin = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = 2 AND round = ?', [u.season, R + 2]);
+  const fin = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND round = ?', [u.season, comp, R + 2]);
   if (!fin.length) {
     const [a, b] = semis.map(winnerOf);
-    db.exec("INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,'Play-off: final')", [u.season, 2, R + 2, Math.max(PLAYOFF_DAYS[1]!, semis[0]!.day + 7), a!, b!, Math.floor(rng.next() * 2 ** 31)]);
+    db.exec("INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed, label) VALUES (?,?,?,?,?,?,?,'Play-off: final')", [u.season, comp, R + 2, Math.max(PLAYOFF_DAYS[1]!, semis[0]!.day + 7), a!, b!, Math.floor(rng.next() * 2 ** 31)]);
   }
 }
 function lastDay(db: Db, season: number): number {
-  return Number(db.rows<{ d: number | null }>('SELECT MAX(day) AS d FROM fixture WHERE season = ? AND label IS NULL', [season])[0]!.d ?? 0);
+  return Number(db.rows<{ d: number | null }>('SELECT MAX(day) AS d FROM fixture WHERE season = ? AND label IS NULL AND comp_id IN (1, 2, 4, 6)', [season])[0]!.d ?? 0);
 }
 
 /* ---------------- clasificación ---------------- */
@@ -628,7 +657,10 @@ export function seasonFinished(db: Db, u: Universe): boolean {
   const left = db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM fixture WHERE season = ? AND played = 0', [u.season])[0]!.n;
   if (Number(left) > 0) return false;
   if (!db.rows('SELECT 1 FROM fixture WHERE season = ? LIMIT 1', [u.season]).length) return false;
+  // y los torneos de selecciones de junio
+  if (u.day < SEASON_END_DAY && nextNations(db, u.season, u.day) !== null) return false;
   const w = getWorld(db);
+  if (w.third && [G1, G2].some((c) => db.rows('SELECT 1 FROM fixture WHERE season = ? AND comp_id = ? LIMIT 1', [u.season, c]).length && !db.rows("SELECT 1 FROM fixture WHERE season = ? AND comp_id = ? AND label = 'Play-off: final'", [u.season, c]).length)) return false;
   const hasL2 = db.rows('SELECT 1 FROM fixture WHERE season = ? AND comp_id = 2 LIMIT 1', [u.season]).length > 0;
   if (!w.playoff || !hasL2) return true;
   return db.rows("SELECT 1 FROM fixture WHERE season = ? AND comp_id = 2 AND label = 'Play-off: final'", [u.season]).length > 0;
@@ -666,6 +698,8 @@ export function endSeason(db: Db): string[] {
     const t1 = standings(db, S, 1), t2 = standings(db, S, 2);
     t1.forEach((r, i) => db.exec('INSERT OR REPLACE INTO history (season, comp_id, club_id, pos, pts) VALUES (?,?,?,?,?)', [S, 1, r.club_id, i + 1, r.pts]));
     t2.forEach((r, i) => db.exec('INSERT OR REPLACE INTO history (season, comp_id, club_id, pos, pts) VALUES (?,?,?,?,?)', [S, 2, r.club_id, i + 1, r.pts]));
+    const t3 = w.third ? [G1, G2].map((g) => standings(db, S, g)) : [];
+    t3.forEach((t, k) => t.forEach((r, i) => db.exec('INSERT OR REPLACE INTO history (season, comp_id, club_id, pos, pts) VALUES (?,?,?,?,?)', [S, k ? G2 : G1, r.club_id, i + 1, r.pts])));
     // ligas extranjeras: campeones a la historia (para el palmarés)
     for (const c of db.rows<{ id: number; name: string }>("SELECT id, name FROM competition WHERE kind = 'foreign'")) {
       const t = standings(db, S, c.id);
@@ -675,7 +709,7 @@ export function endSeason(db: Db): string[] {
     let bonus = 0;
     if (u.user_club_id) {
       const mine = getClub(db, u.user_club_id);
-      const t = mine.comp_id === 1 ? t1 : t2, pos = t.findIndex((r) => r.club_id === mine.id) + 1;
+      const t = mine.comp_id === 1 ? t1 : mine.comp_id === G1 ? t3[0] ?? [] : mine.comp_id === G2 ? t3[1] ?? [] : t2, pos = t.findIndex((r) => r.club_id === mine.id) + 1;
       const o = boardObjective(db, mine.id);
       if (pos > 0) {
         const diff = o.target - pos;
@@ -686,7 +720,9 @@ export function endSeason(db: Db): string[] {
     if (t1[0]) notes.push(`${t1[0].name}, campeón de ${w.l1} ${S}-${String((S + 1) % 100).padStart(2, '0')}`);
     const aw = seasonAwards(db, S, 1);
     if (t2.length) seasonAwards(db, S, 2);
-    const champs = [['cup_champ_', w.cup], ...EURO_IDS.map((id) => [`euro_champ_${id}_`, euroDef(id).name])].flatMap(([k, n]) => { const id = Number(getSetting(db, `${k}${S}`) ?? 0); return id ? [`${n}: ${getClub(db, id).name}${id === u.user_club_id ? ' (¡tú!)' : ''}`] : []; });
+    const myComp = u.user_club_id ? getClub(db, u.user_club_id).comp_id : 0;
+    if (isThird(myComp)) seasonAwards(db, S, myComp);
+    const champs = [['cup_champ_', w.cup], [`champ_${SUPER}_`, 'Supercopa'], ['champ_14_', 'Intercontinental'], ['champ_13_', 'Mundial de Clubes'], ...EURO_IDS.map((id) => [`euro_champ_${id}_`, euroDef(id).name])].flatMap(([k, n]) => { const id = Number(getSetting(db, `${k}${S}`) ?? 0); return id ? [`${n}: ${getClub(db, id).name}${id === u.user_club_id ? ' (¡tú!)' : ''}`] : []; });
     if (champs.length) notes.push(`Campeones. ${champs.join(' · ')}`);
     const AW: Record<string, (v: number) => string> = { mvp: (v) => `Mejor jugador (nota ${v.toFixed(2).replace('.', ',')})`, goles: (v) => `Máximo goleador (${v})`, asist: (v) => `Máximo asistente (${v})`, portero: (v) => `Mejor portero (${v.toFixed(2).replace('.', ',')} por partido)`, joven: (v) => `Mejor joven (nota ${v.toFixed(2).replace('.', ',')})` };
     for (const a of aw) notes.push(`${AW[a.kind]!(a.value)}: ${a.short} (${a.club})${a.club_id === u.user_club_id ? ' ¡de los tuyos!' : ''}`);
@@ -705,7 +741,33 @@ export function endSeason(db: Db): string[] {
       for (const id of up2) db.exec('UPDATE club SET comp_id = 1 WHERE id = ?', [id]);
       notes.push(`Ascienden a ${w.l1Short}: ${up2.map(nm).join(', ')}`);
       notes.push(`Descienden a ${w.l2Short}: ${down1.map(nm).join(', ')}`);
-      const pool = db.rows<{ id: number; level: number }>('SELECT id, level FROM club WHERE comp_id = 4');
+      if (w.third && t3.every((t) => t.length > 10)) {
+        // Segunda y Primera Federación: bajan cuatro y suben el primero y el que gana el play-off de cada grupo
+        const tail = t2.map((r) => r.club_id).filter((id) => !up2.includes(id)), down2 = tail.slice(-4), up3: number[] = [], low: number[] = [];
+        t3.forEach((t, k) => {
+          const g = k ? G2 : G1, ok = t.filter((r) => canGoUp(db, r.club_id, r.name)).map((r) => r.club_id);
+          const fin = db.rows<FixtureRow>("SELECT * FROM fixture WHERE season = ? AND comp_id = ? AND label = 'Play-off: final'", [S, g])[0], po = fin ? winnerOf(fin) : ok[1]!;
+          const two = [ok[0]!, po === ok[0] ? ok[1]! : po];
+          up3.push(...two);
+          let out = t.map((r) => r.club_id).filter((id) => !two.includes(id)).slice(-5);
+          if (u.user_club_id && out.includes(u.user_club_id)) {
+            // más abajo ya no hay calendario: tu club se salva en los despachos y baja el siguiente
+            const other = t.map((r) => r.club_id).filter((id) => !two.includes(id)).slice(-6)[0]!;
+            out = out.map((id) => (id === u.user_club_id ? other : id));
+            notes.push(`${nm(u.user_club_id)} se salva del descenso por los problemas administrativos del ${nm(other)}. No habrá otra oportunidad así`);
+          }
+          low.push(...out);
+        });
+        const from4 = db.rows<{ id: number; level: number }>('SELECT id, level FROM club WHERE comp_id = ?', [BELOW]).map((c) => ({ id: c.id, v: c.level + rng.next() * 6 })).sort((a, b) => b.v - a.v).slice(0, low.length).map((c) => c.id);
+        for (const id of low) db.exec('UPDATE club SET comp_id = ? WHERE id = ?', [BELOW, id]);
+        for (const id of up3) db.exec('UPDATE club SET comp_id = 2 WHERE id = ?', [id]);
+        down2.forEach((id, i) => db.exec('UPDATE club SET comp_id = ? WHERE id = ?', [i % 2 ? G2 : G1, id]));
+        for (const id of from4) db.exec('UPDATE club SET comp_id = CASE WHEN (SELECT COUNT(*) FROM club WHERE comp_id = 4) < 20 THEN 4 ELSE 6 END WHERE id = ?', [id]);
+        balance(db);
+        notes.push(`Bajan a Primera Federación: ${down2.map(nm).join(', ')}`, `Suben a ${w.l2Short}: ${up3.map(nm).join(', ')}`);
+        if (u.user_club_id && isThird(myComp)) notes.push(`Bajan a Segunda Federación: ${low.map(nm).join(', ')}`);
+      }
+      const pool = w.third ? [] : db.rows<{ id: number; level: number }>('SELECT id, level FROM club WHERE comp_id = 4');
       if (w.rel2 > 0 && pool.length >= w.rel2) {
         const tail = t2.map((r) => r.club_id).filter((id) => !up2.includes(id));
         let down2 = tail.slice(-w.rel2);
@@ -766,7 +828,11 @@ export function endSeason(db: Db): string[] {
     db.exec('UPDATE club SET tactic = NULL WHERE id != ?', [u.user_club_id ?? -1]);
     buildFixtures(db, S + 1, u.seed);
     notes.push(...buildEurope(db, S + 1, u.seed, u.user_club_id));
+    buildCups(db, S + 1, u.seed);
+    buildNations(db, S + 1, u.seed);
+    compactNations(db, S + 1);
     for (const c of db.rows<{ id: number }>('SELECT DISTINCT club_id AS id FROM player WHERE club_id IS NOT NULL AND shirt IS NULL')) assignShirts(db, c.id);
+    if (u.user_club_id && shirtsAuto(db)) tidyShirts(db, true);
     markSurplus(db, rng, u.user_club_id);
     for (const n of notes) addNews(db, 'temporada', n, '');
     bumpRevision(db);
@@ -785,13 +851,15 @@ export const isReserve = (name: string) => /(\sB|\sII|\sAtl[eè]tic|\sPromesas|\
  */
 function compactOld(db: Db, S: number) {
   db.exec('UPDATE pmatch SET heat = NULL WHERE season <= ?', [S]);
-  db.exec(`INSERT OR REPLACE INTO pseason (player_id, season, comp_id, club_id, gp, gs, mins, goals, assists, shots, sot, xg, passes, passes_ok, kp, drb, tkl, ints, clr, yc, rc, saves, conceded, rating)
+  db.exec(`INSERT OR REPLACE INTO pseason (player_id, season, comp_id, club_id, gp, gs, mins, goals, assists, shots, sot, xg, passes, passes_ok, kp, drb, tkl, ints, clr, yc, rc, saves, conceded, rating, cs)
     SELECT player_id, season, comp_id, club_id, COUNT(*), SUM(started), SUM(minutes), SUM(goals), SUM(assists), SUM(shots), SUM(sot), ROUND(SUM(xg), 2), SUM(passes), SUM(passes_ok), SUM(key_passes), SUM(dribbles_ok), SUM(tackles_ok),
-      SUM(interceptions), SUM(clearances), SUM(yellow), SUM(red), SUM(saves), SUM(conceded), ROUND(AVG(rating), 2)
+      SUM(interceptions), SUM(clearances), SUM(yellow), SUM(red), SUM(saves), SUM(conceded), ROUND(AVG(rating), 2), SUM(CASE WHEN pos = 'GK' AND conceded = 0 AND minutes >= 60 THEN 1 ELSE 0 END)
     FROM pmatch WHERE season < ? AND minutes > 0 GROUP BY player_id, season, comp_id, club_id`, [S]);
   db.exec('DELETE FROM pmatch WHERE season < ?', [S]);
   db.exec('UPDATE fixture SET stats = NULL WHERE season < ?', [S]);
-  db.exec('DELETE FROM fixture WHERE season < ? AND comp_id >= 10', [S]);
+  // de tu club se guardan todos los marcadores (para los récords); de fuera, solo lo reciente
+  const me = getUniverse(db)?.user_club_id ?? -1;
+  db.exec('DELETE FROM fixture WHERE season < ? AND comp_id >= 4 AND home_id != ? AND away_id != ?', [S, me, me]);
   db.exec('DELETE FROM news WHERE id NOT IN (SELECT id FROM news ORDER BY id DESC LIMIT 300)');
   db.exec("DELETE FROM offer WHERE status != 'pendiente'");
 }
@@ -858,9 +926,23 @@ function developPlayers(db: Db, S: number, rng: Rng, notes: string[], userClub: 
   if (gone.length) notes.push(`Se retiran ${gone.sort((x, y) => y[0] - x[0]).slice(0, 8).map((x) => x[1]).join(', ')}${gone.length > 8 ? ` y ${gone.length - 8} más` : ''}`);
 }
 
+/** «Otras ligas»: clubes de los que solo están sus figuras. Renuevan siempre y, si una se retira o se va, sale otra de su país. */
+function renewMini(db: Db, S: number, rng: Rng) {
+  db.exec('UPDATE player SET contract_end = ? WHERE retired = 0 AND contract_end <= ? AND club_id IN (SELECT id FROM club WHERE comp_id = 16)', [S + 2, S]);
+  const used = new Set<string>();
+  for (const c of db.rows<{ id: number; level: number; prestige: number | null; rival: string | null; n: number }>('SELECT c.id, c.level, c.prestige, c.rival, (SELECT COUNT(*) FROM player p WHERE p.club_id = c.id AND p.retired = 0) AS n FROM club c WHERE c.comp_id = 16')) {
+    const nat = (c.rival ?? '').split(',').filter(Boolean);
+    for (let i = Number(c.n); i < (c.prestige ?? 0); i++) {
+      const pos = rng.pick(['GK', 'CB', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LW', 'RW', 'ST'] as Pos[]), g = genPlayer(rng, pos, c.level - 5 + rng.next() * 4, rng.int(19, 23), S + 1, used, nat.length ? rng.pick(nat) : undefined);
+      g.pot = Math.min(93, Math.max(g.pot, Math.round(c.level + rng.next() * 6)));
+      insertPlayer(db, g, c.id, S + 1, c.level, null, 4);
+    }
+  }
+}
 function contractsAndYouth(db: Db, S: number, rng: Rng, notes: string[], userClub: number | null) {
   const N = S + 1;
   // contratos que acaban: la IA renueva a los útiles
+  renewMini(db, S, rng);
   const ending = db.rows<PlayerRow>('SELECT * FROM player WHERE retired = 0 AND club_id IS NOT NULL AND contract_end <= ?', [S]);
   for (const p of ending) {
     if ((p as Record<string, unknown>).loan_ext) continue;
@@ -876,7 +958,7 @@ function contractsAndYouth(db: Db, S: number, rng: Rng, notes: string[], userClu
   }
   // cantera: 2 juveniles por club; plantillas de la IA completas desde los libres
   const used = new Set(db.rows<{ name: string }>('SELECT name FROM player').map((r) => r.name));
-  for (const c of db.rows<{ id: number; level: number; comp_id: number; country: string | null }>('SELECT id, level, comp_id, country FROM club')) {
+  for (const c of db.rows<{ id: number; level: number; comp_id: number; country: string | null }>('SELECT id, level, comp_id, country FROM club WHERE comp_id != 16')) {
     const nat = c.country ? nationCode(c.country) : 'ES';
     // la tuya sale de tu cantera
     for (let i = 0; i < (c.id === userClub ? 0 : 2); i++) {
@@ -926,8 +1008,16 @@ export function fillSquad(db: Db, clubId: number, season: number, rng: Rng, trim
   const total = clubPlayers(db, clubId).length;
   // plantillas largas: la IA suelta a los peores
   if (trim && total > 26) {
-    const worst = db.rows<{ id: number }>('SELECT id FROM player WHERE club_id = ? AND loan_from IS NULL AND loan_ext IS NULL ORDER BY ovr + MAX(0, pot - ovr) * 0.5 ASC LIMIT ?', [clubId, total - 26]);
-    for (const w of worst) db.exec('UPDATE player SET club_id = NULL, shirt = NULL WHERE id = ?', [w.id]);
+    // pero nunca por debajo del mínimo de cada línea (si no, se quedaba sin porteros)
+    const mine = clubPlayers(db, clubId), left = need.map(([ps]) => mine.filter((p) => ps.includes(posList(p.positions)[0]!)).length);
+    let over = total - 26;
+    for (const w of db.rows<{ id: number; positions: string }>('SELECT id, positions FROM player WHERE club_id = ? AND loan_from IS NULL AND loan_ext IS NULL ORDER BY ovr + MAX(0, pot - ovr) * 0.5 ASC', [clubId])) {
+      if (over <= 0) break;
+      const l = need.findIndex(([ps]) => ps.includes(posList(w.positions)[0]!));
+      if (l >= 0) { if (left[l]! <= need[l]![1]) continue; left[l]!--; }
+      db.exec('UPDATE player SET club_id = NULL, shirt = NULL WHERE id = ?', [w.id]);
+      over--;
+    }
   }
 }
 

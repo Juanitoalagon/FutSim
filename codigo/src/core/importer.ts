@@ -80,7 +80,7 @@ const NATION_CODES: Record<string, string> = {
   espana: 'ES', spain: 'ES', argentina: 'AR', uruguay: 'UY', brasil: 'BR', brazil: 'BR', francia: 'FR', france: 'FR', portugal: 'PT',
   colombia: 'CO', marruecos: 'MA', morocco: 'MA', senegal: 'SN', nigeria: 'NG', ghana: 'GH', 'costa de marfil': 'CI', 'ivory coast': 'CI', "cote d ivoire": 'CI',
   'paises bajos': 'NL', holanda: 'NL', netherlands: 'NL', holland: 'NL', alemania: 'DE', germany: 'DE', italia: 'IT', italy: 'IT', inglaterra: 'GB', england: 'GB',
-  escocia: 'GB', gales: 'GB', wales: 'GB', scotland: 'GB', belgica: 'BE', belgium: 'BE', croacia: 'HR', croatia: 'HR', serbia: 'RS', japon: 'JP', japan: 'JP',
+  escocia: 'XS', gales: 'XW', wales: 'XW', scotland: 'XS', belgica: 'BE', belgium: 'BE', croacia: 'HR', croatia: 'HR', serbia: 'RS', japon: 'JP', japan: 'JP',
   mexico: 'MX', venezuela: 'VE', mali: 'ML', camerun: 'CM', cameroon: 'CM', dinamarca: 'DK', denmark: 'DK', suecia: 'SE', sweden: 'SE', noruega: 'NO', norway: 'NO',
   austria: 'AT', suiza: 'CH', switzerland: 'CH', paraguay: 'PY', ecuador: 'EC', argelia: 'DZ', algeria: 'DZ', guinea: 'GN', 'corea del sur': 'KR', 'korea republic': 'KR',
   georgia: 'GE', chipre: 'CY', cyprus: 'CY', kazajistan: 'KZ', kazakhstan: 'KZ', azerbaijan: 'AZ', bosnia: 'BA', ireland: 'IE', ucrania: 'UA', ukraine: 'UA', polonia: 'PL', poland: 'PL', chequia: 'CZ', 'czech republic': 'CZ', czechia: 'CZ', grecia: 'GR', greece: 'GR', turquia: 'TR', turkiye: 'TR', turkey: 'TR',
@@ -90,7 +90,9 @@ const NATION_CODES: Record<string, string> = {
   bulgaria: 'BG', finlandia: 'FI', finland: 'FI', islandia: 'IS', iceland: 'IS', israel: 'IL', australia: 'AU', 'nueva zelanda': 'NZ', 'new zealand': 'NZ', honduras: 'HN', 'costa rica': 'CR',
   panama: 'PA', jamaica: 'JM', haiti: 'HT', kosovo: 'XK', albania: 'AL', montenegro: 'ME', 'bosnia y herzegovina': 'BA', 'bosnia and herzegovina': 'BA', 'macedonia del norte': 'MK', 'north macedonia': 'MK',
   luxemburgo: 'LU', luxembourg: 'LU', andorra: 'AD', armenia: 'AM', azerbaiyan: 'AZ', rusia: 'RU', russia: 'RU', 'burkina faso': 'BF', togo: 'TG', benin: 'BJ', gambia: 'GM', 'sierra leona': 'SL', 'sierra leone': 'SL',
-  zambia: 'ZM', zimbabue: 'ZW', sudafrica: 'ZA', 'south africa': 'ZA', 'irlanda del norte': 'GB', 'northern ireland': 'GB', lituania: 'LT', letonia: 'LV', estonia: 'EE', cuba: 'CU', 'el salvador': 'SV', guatemala: 'GT',
+  zambia: 'ZM', zimbabue: 'ZW', sudafrica: 'ZA', 'south africa': 'ZA', 'irlanda del norte': 'XN', 'northern ireland': 'XN', lituania: 'LT', letonia: 'LV', estonia: 'EE', cuba: 'CU', 'el salvador': 'SV', guatemala: 'GT',
+  'guinea bissau': 'GW', 'central african republic': 'CF', mauritania: 'MR', comoros: 'KM', suriname: 'SR', indonesia: 'ID', niger: 'NE', kenya: 'KE', 'dominican republic': 'DO', philippines: 'PH', congo: 'CG', moldova: 'MD', 'china pr': 'CN', china: 'CN', 'trinidad and tobago': 'TT', 'united arab emirates': 'AE',
+  madagascar: 'MG', tanzania: 'TZ', 'cape verde islands': 'CV', 'saudi arabia': 'SA', thailand: 'TH', burundi: 'BI', jordan: 'JO', iraq: 'IQ', qatar: 'QA', lithuania: 'LT', latvia: 'LV', uzbekistan: 'UZ', belarus: 'BY', 'faroe islands': 'FO', malta: 'MT', uganda: 'UG', namibia: 'NA', libya: 'LY', sudan: 'SD', rwanda: 'RW', curacao: 'CW', nicaragua: 'NI', syria: 'SY', palestine: 'PS', lebanon: 'LB', kuwait: 'KW', oman: 'OM', bahrain: 'BH', india: 'IN', malaysia: 'MY', vietnam: 'VN', iran: 'IR',
 };
 export function nationCode(s: string | undefined): string {
   if (!s) return 'ES';

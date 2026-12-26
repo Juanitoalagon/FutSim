@@ -4,6 +4,7 @@ import { type Pos, POS_LINE } from './attributes';
 import { marketValue, marketWage } from './generate';
 import { addNews } from './news';
 import { Rng } from './rng';
+import { getWorld } from './worldcfg';
 import { type Db, transaction } from './schema';
 import { SEASON_END_DAY, windowOpen } from './world';
 import type { PlayerRow } from './season';
@@ -280,6 +281,8 @@ export function setListed(db: Db, pid: number, listed: boolean) {
 }
 
 /* ---------------- cesiones ---------------- */
+/** Clubes sin calendario: ahí no se cede a nadie. */
+const poolIn = (db: Db) => (getWorld(db).third ? '(7, 16)' : '(4, 16)');
 const uCompRank = (comp: number) => (comp === 1 ? 1 : comp === 2 ? 2 : comp >= 100 ? 1.5 : 3);
 
 /** Clubes que se llevarían cedido a tu jugador (hasta 3): donde tendría minutos. */
@@ -291,7 +294,7 @@ export function loanSuitors(db: Db, pid: number): { id: number; name: string; sh
   const l = POS_LINE[posOf(p)];
   // no se refuerza a un rival directo: solo clubes por debajo del tuyo
   const mine = club(db, u.user_club_id!).level;
-  const cand = db.rows<ClubLite & { comp: string }>('SELECT c.id, c.name, c.short, c.level, c.budget, c.wage_budget, c.comp_id, k.short AS comp FROM club c JOIN competition k ON k.id = c.comp_id WHERE c.id != ? AND c.comp_id != 4 AND c.level BETWEEN ? AND ? ORDER BY c.id', [u.user_club_id, Math.min(p.ovr - 9, mine - 9), Math.min(p.ovr + 4, mine - 1)]);
+  const cand = db.rows<ClubLite & { comp: string }>(`SELECT c.id, c.name, c.short, c.level, c.budget, c.wage_budget, c.comp_id, k.short AS comp FROM club c JOIN competition k ON k.id = c.comp_id WHERE c.id != ? AND c.comp_id NOT IN ${poolIn(db)} AND c.level BETWEEN ? AND ? ORDER BY c.id`, [u.user_club_id, Math.min(p.ovr - 9, mine - 9), Math.min(p.ovr + 4, mine - 1)]);
   // primero los de tu país
   const pick = rng.shuffle(cand).sort((a, b) => Math.floor(uCompRank(a.comp_id)) - Math.floor(uCompRank(b.comp_id)) || Math.abs(a.level - p.ovr) - Math.abs(b.level - p.ovr));
   const out: ReturnType<typeof loanSuitors> = [];
@@ -459,7 +462,7 @@ export function weekPreSign(db: Db, rng: Rng, me: number | null) {
   const u = uni(db);
   const list = db.rows<PlayerRow & { lv: number }>('SELECT p.*, c.level AS lv FROM player p JOIN club c ON c.id = p.club_id WHERE p.retired = 0 AND p.contract_end <= ? AND p.next_club IS NULL AND p.loan_from IS NULL AND p.loan_ext IS NULL AND p.ovr >= c.level - 6 AND ? - p.birth_year <= 33 ORDER BY p.id', [u.season, u.season]);
   if (!list.length) return;
-  const clubs = db.rows<ClubLite>('SELECT id, name, short, level, budget, wage_budget, comp_id FROM club WHERE comp_id != 4 ORDER BY id');
+  const clubs = db.rows<ClubLite>('SELECT id, name, short, level, budget, wage_budget, comp_id FROM club WHERE comp_id NOT IN (4, 6, 7, 16) ORDER BY id');
   for (const p of list) {
     const mine = p.club_id === me;
     if (!rng.chance(mine ? 0.055 : 0.03)) continue;
@@ -480,7 +483,7 @@ export function markSurplus(db: Db, rng: Rng, me: number | null) {
     if (p.club_id === me) continue;
     (byClub.get(p.club_id!) ?? byClub.set(p.club_id!, []).get(p.club_id!)!).push({ id: p.id, ovr: p.ovr, pot: p.pot, l: POS_LINE[posOf(p)], age: u.season - p.birth_year, end: p.contract_end });
   }
-  const pool = new Set(db.rows<{ id: number }>('SELECT id FROM club WHERE comp_id = 4').map((c) => c.id));
+  const pool = new Set(db.rows<{ id: number }>('SELECT id FROM club WHERE comp_id IN (4, 6, 7)').map((c) => c.id));
   const ids: number[] = [];
   for (const [cid, list] of byClub) {
     if (list.length < 20 || pool.has(cid)) continue;
@@ -530,7 +533,7 @@ export function aiMarketDay(db: Db, season: number, day: number, rng: Rng) {
     return;
   }
   const u = uni(db);
-  const all = db.rows<ClubLite>('SELECT id, name, short, level, budget, wage_budget, comp_id FROM club WHERE comp_id != 4 ORDER BY id');
+  const all = db.rows<ClubLite>('SELECT id, name, short, level, budget, wage_budget, comp_id FROM club WHERE comp_id NOT IN (4, 6, 7, 16) ORDER BY id');
   // más movimiento en verano y en los últimos días de cada mercado
   const late = (day >= 26 && day <= 31) || (day >= 180 && day <= 184) ? 1.8 : 1;
   const heat = (day <= 31 || day >= SEASON_END_DAY ? 1 : 0.55) * late;

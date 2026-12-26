@@ -22,6 +22,8 @@ export const posEs = (p: string) => POS_ES[p as Pos] ?? p;
 export const country = (c: string) => COUNTRY_ES[c] ?? c;
 
 const sticky = new Map<string, unknown>();
+/** Deja elegida una pestaña antes de abrir su pantalla. */
+export const setSticky = (k: string, v: unknown) => { sticky.set(k, v); };
 let anonN = 0;
 export function useSticky<T>(key: string, init: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => (sticky.has(key) ? (sticky.get(key) as T) : init));
@@ -269,6 +271,7 @@ export type Nav = {
   club: (id: number) => void;
   back: () => void;
   tab: (k: string) => void;
+  nations: () => void;
 };
 
 export function Confirm({ text, onYes, onNo, yes = 'Sí', no = 'Cancelar' }: { text: string; onYes: () => void; onNo: () => void; yes?: string; no?: string }) {

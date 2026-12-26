@@ -10,7 +10,8 @@ import { LiveScreen } from './live';
 import { TacticsScreen } from './tactics';
 import { ClubScreen, CompetitionScreen, HomeScreen, MarketScreen, MatchScreen, PlayerScreen, SquadScreen } from './screens';
 import { AcademyScreen, CreateClub, FinanceScreen, TrainingScreen } from './career';
-import { Icon, Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, useData, usePersist, useSticky, type Nav } from './kit';
+import { Icon, Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, setSticky, useData, usePersist, useSticky, type Nav } from './kit';
+import { HistoryScreen } from './world';
 import type { Kit } from '../core/clubs';
 import { useBack } from './back';
 
@@ -55,7 +56,7 @@ export function App() {
 }
 
 type CountryOpt = { country: string; countryEs: string; leagues: { id: number; name: string; tier: number; clubs: number }[]; clubs: number; players: number };
-type Summary = { ok: boolean; source?: string; extracted?: string; clubs: number; players: number; withAttrs: number; leagues: number; countries: CountryOpt[]; warnings: string[] };
+type Summary = { ok: boolean; source?: string; extracted?: string; clubs: number; players: number; withAttrs: number; leagues: number; countries: CountryOpt[]; warnings: string[]; extra?: { clubs: number; players: number; third: number } | null };
 
 function NewGame({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -98,6 +99,7 @@ function NewGame({ onDone }: { onDone: () => void }) {
         {sum && (
           <>
             <p className="small">{sum.clubs} clubes · {sum.players.toLocaleString('es-ES')} jugadores · {sum.leagues} ligas{sum.extracted ? ` · datos del ${sum.extracted.slice(0, 10)}` : ''}</p>
+            {sum.extra ? <p className="small good">Con más ligas y jugadores: {sum.extra.players.toLocaleString('es-ES')} del resto de Europa y del mundo{sum.extra.third ? ` y ${sum.extra.third} de Primera Federación` : ''}.</p> : <p className="small muted">¿Tienes el archivo de más ligas? Elígelo con el mismo botón y se suma a este.</p>}
             {sum.warnings.map((w) => <p key={w} className="small muted">⚠️ {w}</p>)}
             <label className="small">País en el que juegas
               <select value={country} onChange={(e) => setCountry(e.target.value)}>
@@ -156,6 +158,7 @@ function ChooseClub({ onDone }: { onDone: () => void }) {
   if (!data || !w) return <Loading error={error} />;
   const tabs: [string, string][] = [['1', w.l1Short]];
   if (w.hasL2 && w.l2Short) tabs.push(['2', w.l2Short]);
+  if (w.third) tabs.push(['4', '1ª Fed. G1'], ['6', '1ª Fed. G2']);
   if (make) return <CreateClub clubs={data} comps={tabs} onDone={onDone} onBack={() => setMake(false)} />;
   return (
     <div>
@@ -204,6 +207,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
       setStack([]);
       setTab(k as TabKey);
     },
+    nations: () => { setSticky('compNat', true); setStack([]); setTab('competicion'); },
   };
   useBack(tab !== 'inicio', () => setTab('inicio'));
   useBack(stack.length, nav.back);
@@ -238,9 +242,9 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
         ) : (
           <>
             {tab === 'inicio' && <HomeScreen nav={nav} playLive={setLive} />}
-            {tab === 'equipo' && <><h1>Plantilla</h1><SquadScreen clubId={clubId} nav={nav} /></>}
+            {tab === 'equipo' && <><h1>Plantilla</h1><SquadScreen clubId={clubId} nav={nav} mine /></>}
             {tab === 'tactica' && <><h1>Táctica</h1><TacticsScreen openPlayer={nav.player} /></>}
-            {tab === 'competicion' && <CompetitionScreen nav={nav} myComp={home?.club.comp ?? 1} myEuro={home?.euro?.comp ?? null} />}
+            {tab === 'competicion' && <CompetitionScreen nav={nav} myComp={home?.club.comp ?? 1} myEuro={home?.euro?.comp ?? null} myId={clubId} />}
             {tab === 'mercado' && <><h1>Mercado</h1><MarketScreen nav={nav} /></>}
             {tab === 'club' && <MyClub status={status} refresh={refresh} nav={nav} />}
           </>
@@ -260,12 +264,13 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
 
 type NewsItem = { id: number; kind: string; title: string; body: string; ref: number | null; date: string; unread: number };
 function MyClub({ status, refresh, nav }: { status: Status; refresh: () => void; nav: Nav }) {
-  const [tab, setTab] = useSticky<'news' | 'train' | 'acad' | 'money' | 'coach' | 'data' | 'opts' | 'help'>('clubTab', 'news');
+  const [tab, setTab] = useSticky<'news' | 'hist' | 'train' | 'acad' | 'money' | 'coach' | 'data' | 'opts' | 'help'>('clubTab', 'news');
   return (
     <div>
       <h1>Club</h1>
-      <Tabs value={tab} onChange={setTab} options={[['news', 'Bandeja'], ['train', 'Entrenamiento'], ['acad', 'Cantera'], ['money', 'Economía'], ['coach', 'Entrenador'], ['opts', 'Ajustes'], ['data', 'Datos'], ['help', 'Ayuda']]} />
+      <Tabs value={tab} onChange={setTab} options={[['news', 'Bandeja'], ['hist', 'Histórico'], ['train', 'Entrenamiento'], ['acad', 'Cantera'], ['money', 'Economía'], ['coach', 'Entrenador'], ['opts', 'Ajustes'], ['data', 'Datos'], ['help', 'Ayuda']]} />
       {tab === 'news' && <News nav={nav} />}
+      {tab === 'hist' && <HistoryScreen nav={nav} />}
       {tab === 'train' && <TrainingScreen nav={nav} />}
       {tab === 'acad' && <AcademyScreen nav={nav} />}
       {tab === 'money' && <FinanceScreen />}
@@ -404,6 +409,7 @@ function DataScreen({ status, refresh }: { status: Status; refresh: () => void }
       <SaveCard sizeBytes={status.sizeBytes} />
       <SlotsBox onDone={() => { notifyChange(); refresh(); }} />
       <InstallCard />
+      <ExtraCard onMsg={setMsg} refresh={refresh} />
       <section>
         <h3>Plantillas reales</h3>
         {realSource ? <p className="small good">Partida creada con plantillas reales ({realSource}). Para cambiar de datos, empieza una partida nueva con otro archivo.</p> : real ? <p className="small good">Importadas el {new Date(real.at).toLocaleDateString('es-ES')}: {real.players} jugadores de {real.clubs} clubes.</p> : <p className="small muted">Ahora mismo las plantillas son inventadas. Lo mejor es empezar una partida real con el archivo de plantillas (pantalla de inicio); aquí puedes además cargar un CSV o el JSON antiguo de FIFA Index sobre esta partida.</p>}
@@ -544,6 +550,36 @@ function SlotsBox({ onDone, onlyLoad }: { onDone: () => void; onlyLoad?: boolean
   );
 }
 
+/** Más ligas y jugadores reales, también en la partida que ya tienes. */
+function ExtraCard({ onMsg, refresh }: { onMsg: (m: string) => void; refresh: () => void }) {
+  const { data, reload } = useData<{ clubs: number; players: number; third: number; done: string | null } | null>('extraInfo', {}, []);
+  const [busy, setBusy] = useState(false);
+  const add = async (text?: string) => {
+    setBusy(true);
+    try {
+      const r = await call<{ leagues: string[]; clubs: number; players: number; third: number; free: number }>('addExtra', { text });
+      notifyChange();
+      refresh();
+      reload();
+      onMsg(r.players + r.third + r.free ? `Añadidos ${(r.players + r.third + r.free).toLocaleString('es-ES')} jugadores de ${r.clubs} clubes${r.leagues.length ? `. Ligas nuevas: ${r.leagues.join(', ')}` : ''}${r.third ? `. ${r.third} son de Primera Federación` : ''}${r.free ? `. ${r.free} están sin equipo (Mercado › Buscar › Agentes libres)` : ''}.` : 'Tu partida ya tenía todo lo de este archivo.');
+    } catch (e) { onMsg((e as Error).message); }
+    setBusy(false);
+  };
+  return (
+    <section>
+      <h3>Más ligas y jugadores</h3>
+      <p className="small muted">Añade a esta partida Portugal, Championship, Turquía, la MLS, los clubes que juegan en Europa, las figuras del resto del mundo, conocidos sin equipo y los jugadores de Primera Federación. Tu equipo y lo que ya has jugado no cambian.</p>
+      {data?.done && <p className="small good">Ya está en esta partida.{data.clubs ? '' : ' De momento, solo Primera Federación.'}</p>}
+      <div className="row">
+        <label className="filebtn">
+          {busy ? 'Añadiendo…' : data ? 'Añadir otro archivo' : 'Elegir archivo de más ligas'}
+          <input type="file" accept=".json,application/json" hidden disabled={busy} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) await add(await f.text()); }} />
+        </label>
+        {data && !data.done && <button disabled={busy} onClick={() => add()}>Añadir a esta partida</button>}
+      </div>
+    </section>
+  );
+}
 function Help() {
   return (
     <section className="help small">
@@ -553,6 +589,8 @@ function Help() {
       <p><b>El campo</b>: cada chapa lleva su número y un pico que indica hacia dónde mira. Línea blanca: el pase y adónde va; amarilla: un tiro; flecha discontinua: un desmarque. Si un pase va a alguien adelantado, se marca la línea del fuera de juego. En el engranaje eliges cámara y qué ayudas quieres ver.</p>
       <p><b>Directo</b>: ves las jugadas que importan, desde el robo o el saque hasta que se resuelven, y entre una y otra lees lo que ha pasado. A x1 dura unos 5 minutos (en el engranaje: 3, 5, 8, 12 o el partido entero). x2 enseña lo mismo, más rápido. Debajo del campo quedan las repeticiones de los goles y de las ocasiones claras. Toca el campo para pausar. Si sales a medias, se guarda y puedes retomarlo.</p>
       <p><b>Equipo</b> (durante el partido): cambia el dibujo, mueve jugadores, ajusta su rol y haz sustituciones. Toca a uno y luego adónde va, o arrástralo. Nada se aplica hasta que pulsas el botón de abajo. La pastilla de la izquierda es la nota de hoy, y arriba tienes lo que haría tu entrenador.</p>
+      <p><b>Cambios</b>: solo se hacen con el juego parado. Si pides uno con el balón en juego, sale un aviso arriba y entra en la siguiente parada; tócalo para anularlo.</p>
+      <p><b>El rival</b>: en la pestaña Rival ves su dibujo, sus notas y lo que ha tocado. Tu entrenador responde a sus cambios. Tú decides cuánto hace él: Todo, solo los cambios de jugadores (y te aconseja la táctica encima del campo) o Nada.</p>
       <p><b>Planes rápidos</b>: el botón Plan del partido cambia de golpe a Ataque, Todo al ataque, Contragolpe, Defensivo o Autobús. «Mi plan» vuelve a lo que preparaste. En Táctica eliges además la <b>forma con balón y sin él</b>: en amarillo, los que se mueven de su sitio.</p>
       <p><b>Regates y paredes</b>: cuando alguien se va de su par, sale el nombre del regate encima de su chapa. Los más difíciles (bicicleta, ruleta) solo los intentan los de tres o cuatro filigranas o más. Con la barra Regate decides cuánto se encara.</p>
       <p><b>Marcaje al hombre y dos contra uno</b>: los decide tu entrenador. El primero, si el rival tiene a uno muy por encima del resto; el segundo, si alguien se va una y otra vez de su par. Se avisa durante el partido, y en Táctica › Defensa puedes apagarlos. Un hilo amarillo une al marcador con su hombre.</p>
@@ -569,8 +607,13 @@ function Help() {
       <p><b>Negociar</b>: escribe la cantidad que quieras. Si te acercas, bajan lo que piden; si te pasas ofreciendo poco, se cansan y rompen. Con las ofertas por los tuyos puedes pedir más.</p>
       <p><b>Mercado</b>: en <b>Recomendados</b> puedes elegir puesto y estilo de juego; si no, salen los puestos que peor tienes cubiertos y a quién podrías traer. Se abre en verano (hasta el 1 de septiembre) y en enero. Las ofertas por tus jugadores llegan a Mercado › Ofertas. En España, como mucho 3 extracomunitarios en el once. Desde la ficha de un jugador también puedes <b>cederlo</b> hasta final de temporada (elige un club donde juegue: así crece) o <b>pedir cedido</b> a un joven o suplente de otro equipo.</p>
       <p><b>Europa</b>: Champions, Europa League y Conference con el formato actual (36 equipos en una sola liga, play-off y eliminatorias a ida y vuelta). Te clasificas por tu puesto en liga, por ganar la Copa o por ganar un título europeo. Está en Competición › Europa.</p>
+      <p><b>Copas</b>: se cobra por cada ronda de Copa que pasas. Los dos primeros de la liga y los dos finalistas de Copa juegan la Supercopa de España en enero. Quien gana la Champions juega en diciembre la <b>Intercontinental</b>, y cada cuatro años (2029, 2033…) hay <b>Mundial de Clubes</b> con 32 equipos en junio. Está en Competición › Copas.</p>
+      <p><b>Más ligas y jugadores</b>: en Club › Datos puedes añadir a tu partida el archivo adicional, con Portugal, Championship, Turquía, la MLS, los demás clubes europeos, las figuras de otros países, conocidos que están sin equipo y los jugadores de Primera Federación. Tu equipo y lo ya jugado no cambian.</p>
+      <p><b>Selecciones</b>: en los parones (septiembre-octubre, noviembre y marzo) no hay liga y los internacionales se van; vuelven más cansados. En junio hay torneo: un año Eurocopa y Copa América, dos años después el Mundial. Todo está en Competición › Selecciones, y lo de cada jugador, en su ficha › Partidos.</p>
+      <p><b>Histórico</b>: en Club, con los títulos, los máximos goleadores, los récords y cada temporada.</p>
+      <p><b>Dorsales</b>: se cambian en la ficha de cada jugador. Cada verano se reparten solos los que han quedado libres (se apaga en Plantilla).</p>
       <p><b>Botón de volver</b>: cierra lo último que has abierto. Desde Inicio, sale del juego.</p>
-      <p><b>Temporada</b>: en la partida ficticia, LaLiga (38 jornadas), Segunda (42 + play-off) y Copa del Rey; bajan 3 de Primera y 4 de Segunda. En la partida real se juega el país que elijas (1.ª, 2.ª si está en los datos y su copa) con ascensos y descensos parecidos a los reales; el resto de ligas del mundo se simulan en rápido y sus jugadores se pueden fichar.</p>
+      <p><b>Temporada</b>: en la partida ficticia, LaLiga (38 jornadas), Segunda (42 + play-off), Primera Federación (dos grupos) y Copa del Rey; bajan 3 de Primera, 4 de Segunda y 5 de cada grupo. En la partida real se juega el país que elijas (1.ª, 2.ª si está en los datos y su copa) con ascensos y descensos parecidos a los reales; el resto de ligas del mundo se simulan en rápido y sus jugadores se pueden fichar.</p>
         <p><b>Altura y juego aéreo</b>: los duelos por arriba los decide sobre todo el alcance (altura + salto) y luego el cabezazo y la fuerza. Si tienes un delantero alto y bueno de cabeza, tu entrenador pedirá más centros y los extremos le buscarán.</p>
         <p><b>Entrenador</b>: el de tu club (el real, si juegas con plantillas reales). Prepara la previa, aconseja en directo y, si quieres, hace los cambios. En Club › Entrenador puedes fichar a otro: los libres no cuestan indemnización.</p>
     </section>

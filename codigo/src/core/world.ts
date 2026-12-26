@@ -7,6 +7,11 @@ import { type Db, getSetting, setSetting, transaction } from './schema';
 import { SPAIN, setWorld } from './worldcfg';
 import { ensureCoaches } from './coach';
 import { buildEurope } from './europe';
+import { CUP_DAYS, WEEK0, leagueDaysFor } from './calendar';
+import { setupLower } from './lower';
+import { assignShirts, fillShirts } from './shirts';
+import { buildNations } from './nations';
+import { buildCups, cupEntrants } from './cups';
 
 export const START_YEAR = 2026;
 /** Día 0 = 1 de agosto. */
@@ -25,41 +30,14 @@ export function windowOpen(day: number): boolean {
   return day <= 31 || (day >= 153 && day <= 184) || day >= SEASON_END_DAY;
 }
 
-const WEEK0 = 14;
-export const CUP_DAYS = [88, 123, 165, 186, 214, 263];
+export { CUP_DAYS, leagueDaysFor };
 export const CUP_ROUND_NAME = ['Primera ronda', 'Dieciseisavos', 'Octavos', 'Cuartos', 'Semifinales', 'Final'];
 /** Nombre de una ronda de Copa (la ronda previa se llama así aunque el cuadro sea pequeño). */
 export function cupRoundName(round: number, prelim: number | null): string {
   if (round === prelim && round > 1) return 'Ronda previa';
   return CUP_ROUND_NAME[round - 1]!;
 }
-const CUP_WEEKS = new Set(CUP_DAYS.map((d) => Math.floor((d - WEEK0) / 7)));
-/**
- * Días de las jornadas de una liga: fines de semana (sábado + offset) repartidos en «weeks» semanas;
- * si hay más jornadas que semanas, las que sobran van entre semana (martes), lejos de la Copa.
- */
-export function leagueDaysFor(rounds: number, offset: number, weeks = 42): number[] {
-  const out: number[] = [];
-  if (rounds <= weeks) {
-    const skip = weeks - rounds;
-    const skipSet = new Set<number>();
-    for (let k = 1; k <= skip; k++) skipSet.add(Math.round((k * weeks) / (skip + 1)));
-    for (let w = 0; w < weeks && out.length < rounds; w++) if (!skipSet.has(w)) out.push(WEEK0 + 7 * w + offset);
-    for (let w = 0; out.length < rounds; w++) if (skipSet.has(w)) out.push(WEEK0 + 7 * w + offset);
-  } else {
-    for (let w = 0; w < weeks; w++) out.push(WEEK0 + 7 * w + offset);
-    const extra = rounds - weeks;
-    const used = new Set<number>();
-    for (let k = 1; k <= extra; k++) {
-      let w = Math.round((k * weeks) / (extra + 1));
-      while ((CUP_WEEKS.has(w) || used.has(w)) && w < weeks - 1) w++;
-      used.add(w);
-      out.push(WEEK0 + 7 * w + 3);
-    }
-  }
-  return out.sort((a, b) => a - b);
-}
-/** Compatibilidad: España ficticia (20 y 22 equipos). */
+/** España: 20 y 22 equipos. */
 export function leagueDays(comp: 1 | 2): number[] {
   return comp === 1 ? leagueDaysFor(38, 0, 42) : leagueDaysFor(42, 1, 43);
 }
@@ -117,32 +95,7 @@ export function wageBudgetFor(level: number, tier: number): number {
   return 3e6 * Math.exp((level - 62) * 0.16) * (tier === 1 ? 1.4 : 1);
 }
 
-/** Dorsales 1-25 según la posición. */
-export function assignShirts(db: Db, clubId: number) {
-  const ps = db.rows<{ id: number; positions: string; ovr: number; shirt: number | null }>('SELECT id, positions, ovr, shirt FROM player WHERE club_id = ? AND retired = 0 ORDER BY loan_ext IS NOT NULL, ovr DESC', [clubId]);
-  const used = new Set<number>();
-  const pref: Record<string, number[]> = { GK: [1, 13, 25], CB: [4, 5, 3, 15, 24, 22], LB: [3, 12, 18], RB: [2, 12, 22], LWB: [3, 12], RWB: [2, 22], CDM: [6, 5, 16, 18], CM: [8, 6, 14, 16, 20], LM: [11, 17], RM: [7, 17], CAM: [10, 8, 14, 20], LW: [11, 7, 17, 19], RW: [7, 11, 17, 19], ST: [9, 19, 21, 23], CF: [9, 10, 19] };
-  // si dos comparten dorsal, se lo queda el mejor
-  const keep = new Set<number>();
-  for (const p of ps) if (p.shirt && !used.has(p.shirt)) { used.add(p.shirt); keep.add(p.id); }
-  for (const p of ps) {
-    if (keep.has(p.id)) continue;
-    const pos = p.positions.split(',')[0]!;
-    let n = (pref[pos] ?? []).find((x) => !used.has(x));
-    if (!n) for (let k = 2; k < 100; k++) if (!used.has(k)) {
-      n = k;
-      break;
-    }
-    used.add(n!);
-    db.exec('UPDATE player SET shirt = ? WHERE id = ?', [n!, p.id]);
-  }
-}
-
-/** Dorsal para quien haya llegado sin él (fichajes, cedidos) o repita el de un compañero. */
-export function fillShirts(db: Db, clubId: number) {
-  const r = db.rows<{ n: number; d: number }>('SELECT COUNT(*) AS n, COUNT(DISTINCT shirt) AS d FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [clubId])[0]!;
-  if (r.n !== r.d) assignShirts(db, clubId);
-}
+export { assignShirts, fillShirts };
 
 export function createUniverse(db: Db, seed: number, name = 'Mi partida'): void {
   transaction(db, () => {
@@ -172,6 +125,8 @@ export function createUniverse(db: Db, seed: number, name = 'Mi partida'): void 
     setSetting(db, 'revision', String(Number(getSetting(db, 'revision') ?? '0') + 1));
     buildFixtures(db, START_YEAR, seed);
     buildEurope(db, START_YEAR, seed, null);
+    buildCups(db, START_YEAR, seed);
+    buildNations(db, START_YEAR, seed);
   });
 }
 
@@ -196,8 +151,14 @@ export function roundRobin(ids: number[], rng: Rng): [number, number][][] {
   return [...rounds, ...second];
 }
 
+/** Jornadas de una liga: ida y vuelta o, si son más de 24 equipos (la MLS), una vuelta y algo más hasta 34. */
+export function leagueRounds(ids: number[], rng: Rng): [number, number][][] {
+  const r = roundRobin(ids, rng);
+  return ids.length > 24 ? r.slice(0, 34) : r;
+}
+
 export function wipeWorld(db: Db) {
-  for (const t of ['pseason', 'pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe']) db.exec(`DELETE FROM ${t}`);
+  for (const t of ['nfix', 'nstat', 'pseason', 'pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe']) db.exec(`DELETE FROM ${t}`);
 }
 
 /** Jornadas de liga ordinarias de una competición (sin play-off). */
@@ -207,18 +168,19 @@ export function regularRounds(db: Db, season: number, comp: number): number {
 
 export function buildFixtures(db: Db, season: number, seed: number) {
   const rng = new Rng(mixSeed(seed, season));
+  setupLower(db, season, seed);
   const comps = db.rows<{ id: number; kind: string }>("SELECT id, kind FROM competition WHERE kind IN ('league', 'foreign') ORDER BY id");
   for (const c of comps) {
     const ids = db.rows<{ id: number }>('SELECT id FROM club WHERE comp_id = ? ORDER BY id', [c.id]).map((r) => r.id);
     if (ids.length < 2) continue;
-    const rounds = roundRobin(ids, rng);
-    const days = c.id === 2 ? leagueDaysFor(rounds.length, 1, 43) : leagueDaysFor(rounds.length, 0, 42);
+    const rounds = leagueRounds(ids, rng);
+    const days = c.id === 2 ? leagueDaysFor(rounds.length, 1, 43) : leagueDaysFor(rounds.length, c.id === 4 || c.id === 6 ? 1 : 0, 42);
     rounds.forEach((games, r) => {
       for (const [h, a] of games) db.exec('INSERT INTO fixture (season, comp_id, round, day, home_id, away_id, seed) VALUES (?,?,?,?,?,?,?)', [season, c.id, r + 1, days[r]!, h, a, Math.floor(rng.next() * 2 ** 31)]);
     });
   }
   // Copa: cuadro de 32 (o menor si hay pocos equipos); una ronda previa entre los más modestos completa el cuadro
-  const clubs = db.rows<{ id: number; level: number; comp_id: number }>('SELECT id, level, comp_id FROM club WHERE comp_id IN (1,2) ORDER BY comp_id DESC, level ASC');
+  const clubs = cupEntrants(db, season);
   const T = clubs.length;
   if (T < 4) return;
   let B = 32;
@@ -229,8 +191,9 @@ export function buildFixtures(db: Db, season: number, seed: number) {
   setSetting(db, `cup_first_${season}`, String(first));
   setSetting(db, `cup_prelim_${season}`, nPrelim > 0 ? String(first) : '');
   if (nPrelim > 0) {
-    const r1 = clubs.slice(0, nPrelim);
-    rng.shuffle(r1);
+    // los de más arriba, contra los más modestos
+    const low = rng.shuffle(clubs.slice(0, nPrelim / 2)), high = rng.shuffle(clubs.slice(nPrelim / 2, nPrelim));
+    const r1 = low.flatMap((c, i) => [c, high[i]!]);
     for (let i = 0; i < r1.length; i += 2) {
       const [a, b] = [r1[i]!, r1[i + 1]!];
       const home = a.comp_id > b.comp_id || (a.comp_id === b.comp_id && a.level < b.level) ? a : b;

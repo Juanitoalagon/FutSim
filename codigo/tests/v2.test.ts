@@ -156,7 +156,7 @@ describe('tu club', () => {
     expect(getUniverse(db)!.user_club_id).toBe(old);
     expect(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM club WHERE comp_id = 2')[0]!.n).toBe(n0);
     expect(clubPlayers(db, old).length).toBeGreaterThanOrEqual(22);
-    expect(db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM club WHERE short = 'ALB' AND comp_id = 4")[0]!.n).toBe(1);
+    expect(db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM club WHERE short = 'ALB' AND comp_id = 7")[0]!.n).toBe(1);
     const next = Q.home(db) as { next: unknown; club: { name: string } };
     expect(next.club.name).toBe('Atlético Aldeano');
     expect(next.next).toBeTruthy();

@@ -27,6 +27,8 @@ export interface WorldCfg {
   /** Plazas europeas (para colorear la tabla): [Champions, Europa League, Conference]. */
   euro: [number, number, number];
   source?: string;
+  /** Hay tercera categoría con calendario (Primera Federación, grupos 4 y 6). */
+  third?: boolean;
 }
 
 export const SPAIN: WorldCfg = {
@@ -83,6 +85,8 @@ export function leagueBaseName(name: string, country: string): string {
 export function euroSpots(country: string): [number, number, number] {
   return PRESETS[country]?.euro ?? [0, 0, 0];
 }
+/** La copa de un país: nombre y nombre corto. */
+export const cupOf = (country: string): [string, string] => PRESETS[country]?.cup ?? [`Copa de ${countryEs(country)}`, 'Copa'];
 export function countryEs(country: string): string {
   return PRESETS[country]?.es ?? country;
 }
@@ -118,6 +122,8 @@ export function compName(w: WorldCfg, comp: number, short = true): string {
   if (comp === 1) return short ? w.l1Short : w.l1;
   if (comp === 2) return (short ? w.l2Short : w.l2) ?? '';
   if (comp === 3) return short ? w.cupShort : w.cup;
-  if (comp === 4) return w.pool ?? '';
+  if (comp === 4) return w.third ? (short ? '1ª Fed. G1' : 'Primera Federación · Grupo 1') : w.pool ?? '';
+  if (comp === 6) return short ? '1ª Fed. G2' : 'Primera Federación · Grupo 2';
+  if (comp === 7) return 'Segunda Federación';
   return '';
 }

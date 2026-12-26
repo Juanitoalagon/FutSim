@@ -8,6 +8,10 @@ import { buildSave, readSave } from '../core/savefile';
 import { APP_VERSION, ENGINE_VERSION, TABLES, getSetting, migrate, schemaVersion, setSetting, transaction, type Db } from '../core/schema';
 import { getUniverse } from '../core/season';
 import * as G from '../core/game';
+import * as D from '../core/shirts';
+import { upgrade23 } from '../core/upgrade23';
+import { WORLD, buildWorldCups, ensureWorldClubs } from '../core/worldclubs';
+import { expandWorld, mergeExtra, parseExtra, type ExtraFile } from '../core/expand';
 import * as Q from '../core/queries';
 import * as M from '../core/market';
 import { importPlayers, parseImportFile } from '../core/importer';
@@ -15,7 +19,7 @@ import { mendNames, refreshKits } from '../core/kitfix';
 import { buildEurope } from '../core/europe';
 import { addNews } from '../core/news';
 import { euroSpots, getWorld } from '../core/worldcfg';
-import { createRealUniverse, fitWages, parseSquadsFile, summarizeSquads, type SquadsFile } from '../core/realworld';
+import { createRealUniverse, fitWages, parseSquadsFile, summarizeSquads, withLeagues, type SquadsFile } from '../core/realworld';
 import { hireCoach } from '../core/coach';
 import * as C from '../core/career';
 import * as Y from '../core/youth';
@@ -136,6 +140,8 @@ async function init(): Promise<Status> {
     await upgrade2();
     fix201();
     await upgrade21();
+    await upgradeTo23();
+    await upgradeTo24();
     void navigator.storage?.persist?.().catch(() => {});
   }
   return status();
@@ -192,6 +198,33 @@ async function upgrade21() {
     });
     await flushIdb();
   } catch { /* la partida sigue igual */ }
+}
+/** Partidas de antes de la 2.3: tercera categoría, supercopas, parones y selecciones. */
+async function upgradeTo23() {
+  const u = getUniverse(db);
+  if (!u?.user_club_id || getSetting(db, 'v23')) return;
+  try {
+    say('Poniendo la partida al día…');
+    const text = u.real_data ? await loadBase() : null;
+    let sq: SquadsFile | null = null;
+    try { if (text) sq = parseSquadsFile(text); } catch { /* sin archivo */ }
+    transaction(db, () => { upgrade23(db, sq); setSetting(db, 'v23', '1'); });
+    await flushIdb();
+  } catch (e) { console.warn('paso a la 2.3', e); }
+}
+/** Partidas de antes de la 2.4: clubes de otros continentes, Intercontinental y Mundial de Clubes. */
+async function upgradeTo24() {
+  const u = getUniverse(db);
+  if (!u?.user_club_id || db.rows('SELECT 1 FROM competition WHERE id = ?', [WORLD]).length) return;
+  try {
+    say('Poniendo la partida al día…');
+    transaction(db, () => {
+      ensureWorldClubs(db, u.season, u.seed);
+      buildWorldCups(db, u.season, u.seed, u.day);
+      addNews(db, 'club', 'Novedades de la versión 2.4', 'Copa Intercontinental cada diciembre y Mundial de Clubes en junio de 2029, y luego cada cuatro años. En Club › Datos puedes añadir el archivo con más ligas y jugadores reales a esta misma partida.');
+    });
+    await flushIdb();
+  } catch (e) { console.warn('paso a la 2.4', e); }
 }
 /** En modo IndexedDB hay que copiar la partida entera después de cada operación que la cambie. */
 let flushT = 0;
@@ -256,10 +289,11 @@ const BASE_FILE = 'futsim-base.json';
 async function baseDir() {
   return await navigator.storage.getDirectory();
 }
-async function saveBase(text: string) {
+const EXTRA_FILE = 'futsim-extra.json';
+async function saveBase(text: string, name = BASE_FILE) {
   try {
     const dir = await baseDir();
-    const fh = await dir.getFileHandle(BASE_FILE, { create: true });
+    const fh = await dir.getFileHandle(name, { create: true });
     const w = await (fh as any).createWritable();
     await w.write(text);
     await w.close();
@@ -267,10 +301,14 @@ async function saveBase(text: string) {
     /* sin copia: no pasa nada */
   }
 }
-async function loadBase(): Promise<string | null> {
+async function loadExtra(): Promise<ExtraFile | null> {
+  const t = await loadBase(EXTRA_FILE);
+  try { return t ? parseExtra(t) : null; } catch { return null; }
+}
+async function loadBase(name = BASE_FILE): Promise<string | null> {
   try {
     const dir = await baseDir();
-    const fh = await dir.getFileHandle(BASE_FILE);
+    const fh = await dir.getFileHandle(name);
     return await (await fh.getFile()).text();
   } catch {
     return null;
@@ -306,6 +344,7 @@ const ops: Record<string, (a: any) => unknown> = {
     setSetting(db, 'v13', '1');
     setSetting(db, 'v20', '1');
     setSetting(db, 'v21', '1');
+    setSetting(db, 'v23', '1');
     return status();
   },
   clubs: () => Q.clubList(db),
@@ -326,7 +365,14 @@ const ops: Record<string, (a: any) => unknown> = {
   leaders: (a: { comp: number; stat: string }) => Q.leaders(db, a.comp, a.stat),
   teamStats: (a: { comp: number }) => Q.teamStats(db, a.comp),
   match: (a: { id: number }) => Q.matchDetail(db, a.id),
-  cup: () => Q.cupView(db),
+  cup: (a: { comp?: number }) => Q.cupView(db, a?.comp ?? 3),
+  cups: () => Q.cupsView(db),
+  nations: (a: { comp?: string | null; code?: string | null }) => Q.nationsView(db, a?.comp ?? null, a?.code ?? null),
+  clubHistory: (a: { id?: number }) => Q.clubHistory(db, a?.id),
+  shirts: () => D.shirtBoard(db),
+  setShirt: (a: { pid: number; n: number }) => D.setShirt(db, a.pid, a.n),
+  tidyShirts: () => D.tidyShirts(db),
+  setShirtsAuto: (a: { v: boolean }) => D.setShirtsAuto(db, a.v),
   bracket: (a: { comp: number }) => Q.euroBracket(db, a.comp),
   bestXI: (a: { comp: number; round: number | null }) => Q.bestXI(db, a.comp, a.round),
   loanOut: (a: { pid: number; clubId: number }) => M.loanOut(db, a.pid, a.clubId),
@@ -386,6 +432,8 @@ const ops: Record<string, (a: any) => unknown> = {
     await upgrade2();
     fix201();
     await upgrade21();
+    await upgradeTo23();
+    await upgradeTo24();
     return status();
   },
   deleteSlot: async (a: { id: string }) => {
@@ -400,9 +448,18 @@ const ops: Record<string, (a: any) => unknown> = {
   squadsPreview: async (a: { text?: string }) => {
     const text = a?.text ?? (await loadBase());
     if (!text) return null;
-    squads = parseSquadsFile(text);
-    if (a?.text) await saveBase(a.text);
-    return summarizeSquads(squads);
+    // el archivo adicional (más ligas) se guarda aparte del principal
+    if (a?.text && text.slice(0, 200).includes('futsim-extra')) {
+      await saveBase(JSON.stringify(mergeExtra(await loadExtra(), parseExtra(text))), EXTRA_FILE);
+      const main = await loadBase();
+      if (!main) throw new Error('Este es el archivo de más ligas: ya está guardado. Falta elegir también el principal, el de las plantillas.');
+      squads = parseSquadsFile(main);
+    } else {
+      squads = parseSquadsFile(text);
+      if (a?.text) await saveBase(a.text);
+    }
+    const x = await loadExtra();
+    return { ...summarizeSquads(x ? withLeagues(squads, x) : squads), extra: x ? { clubs: x.clubs.length, players: x.players.length, third: x.third?.reduce((t, c) => t + c.players.length, 0) ?? 0 } : null };
   },
   createReal: async (a: { country: string; seed?: number; name?: string }) => {
     if (!squads) {
@@ -410,12 +467,24 @@ const ops: Record<string, (a: any) => unknown> = {
       if (!text) throw new Error('Primero elige el archivo de plantillas.');
       squads = parseSquadsFile(text);
     }
-    const r = createRealUniverse(db, squads, a.seed ?? Math.floor(Math.random() * 2 ** 31), { country: a.country, name: a.name });
+    const r = createRealUniverse(db, squads, a.seed ?? Math.floor(Math.random() * 2 ** 31), { country: a.country, name: a.name }, await loadExtra());
     G.setDelegate(db, 'none');
     setSetting(db, 'v13', '1');
     setSetting(db, 'v20', '1');
     setSetting(db, 'v21', '1');
+    setSetting(db, 'v23', '1');
     return { ...r, status: status() };
+  },
+  extraInfo: async () => { const x = await loadExtra(); return x ? { clubs: x.clubs.length, players: x.players.length, third: x.third?.reduce((t, c) => t + c.players.length, 0) ?? 0, done: getSetting(db, 'extra') } : null; },
+  addExtra: async (a: { text?: string }) => {
+    const u = getUniverse(db);
+    if (!u) throw new Error('No hay partida.');
+    const x = a.text ? parseExtra(a.text) : await loadExtra();
+    if (!x) throw new Error('Elige el archivo de más ligas.');
+    say('Añadiendo ligas y jugadores…');
+    const r = transaction(db, () => { const z = expandWorld(db, x, u.season, u.day, u.seed); setSetting(db, 'extra', x.extracted ?? 'sí'); return z; });
+    if (a.text) await saveBase(JSON.stringify(mergeExtra(await loadExtra(), x)), EXTRA_FILE);
+    return r;
   },
   forgetBase: async () => {
     squads = null;
@@ -439,16 +508,18 @@ const ops: Record<string, (a: any) => unknown> = {
     await upgrade2();
     fix201();
     await upgrade21();
+    await upgradeTo23();
+    await upgradeTo24();
     return status();
   },
   wipe: () => {
-    for (const t of ['watch', 'ledger', 'devlog', 'prospect', 'decision', 'award', 'pseason', 'pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe', 'settings']) db.exec(`DELETE FROM ${t}`);
+    for (const t of ['nfix', 'nstat', 'watch', 'ledger', 'devlog', 'prospect', 'decision', 'award', 'pseason', 'pmatch', 'fixture', 'news', 'transfer', 'history', 'ptrend', 'offer', 'coach', 'player', 'club', 'competition', 'universe', 'settings']) db.exec(`DELETE FROM ${t}`);
     db.exec('VACUUM');
     return status();
   },
 };
 
-const WRITES = new Set(['newGame', 'chooseClub', 'advance', 'simulateMine', 'saveLive', 'saveTactic', 'buy', 'acceptOffer', 'release', 'renew', 'setListed', 'setDelegate', 'nextSeason', 'importApply', 'createReal', 'hireCoach', 'news', 'wipe', 'loanOut', 'loanIn', 'useOption', 'recallLoan', 'preSign', 'toggleWatch', 'academy', 'promote', 'dropProspect', 'setTraining', 'setPlayerTrain', 'decide', 'setTicket', 'setTicketAuto', 'counterOffer', 'setNoSell', 'setEffort', 'youthTargets', 'signYouth', 'setF7Call', 'upgradeFacility', 'expandStadium', 'createClub', 'finance']);
+const WRITES = new Set(['newGame', 'chooseClub', 'advance', 'simulateMine', 'saveLive', 'saveTactic', 'buy', 'acceptOffer', 'release', 'renew', 'setListed', 'setDelegate', 'nextSeason', 'importApply', 'createReal', 'hireCoach', 'news', 'wipe', 'loanOut', 'loanIn', 'useOption', 'recallLoan', 'preSign', 'toggleWatch', 'academy', 'promote', 'dropProspect', 'setTraining', 'setPlayerTrain', 'decide', 'setTicket', 'setTicketAuto', 'counterOffer', 'setNoSell', 'setEffort', 'youthTargets', 'signYouth', 'setF7Call', 'upgradeFacility', 'expandStadium', 'createClub', 'finance', 'setShirt', 'tidyShirts', 'setShirtsAuto', 'addExtra']);
 
 /* Las operaciones van de una en una: mientras se juega una jornada, lo demás espera su turno. */
 let queue: Promise<void> = Promise.resolve();

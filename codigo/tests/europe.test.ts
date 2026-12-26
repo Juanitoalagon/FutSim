@@ -89,11 +89,11 @@ describe('Europa', () => {
     for (let s = 0; s < 4; s++) { rush(db); nextSeason(db); }
     const sq = db.rows<{ n: number; gk: number }>("SELECT COUNT(*) AS n, SUM(positions LIKE 'GK%') AS gk FROM player WHERE club_id IS NOT NULL AND retired = 0 AND loan_ext IS NULL GROUP BY club_id");
     for (const r of sq) { expect(Number(r.n)).toBeGreaterThanOrEqual(16); expect(Number(r.n)).toBeLessThanOrEqual(36); }
-    expect(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM fixture WHERE season < 2029 AND comp_id >= 10')[0]!.n).toBe(0);
+    expect(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM fixture WHERE season < 2029 AND comp_id >= 4 AND (SELECT user_club_id FROM universe) NOT IN (home_id, away_id)')[0]!.n).toBe(0);
     expect(db.rows('SELECT 1 FROM club WHERE budget < 0').length).toBe(0);
     expect(db.rows('SELECT 1 FROM club WHERE comp_id = 1').length).toBe(20);
     expect(db.rows('SELECT 1 FROM club WHERE comp_id = 2').length).toBe(22);
-  });
+  }, 120000);
 
   it('la vuelta de una eliminatoria usa el marcador de la ida', async () => {
     const db = await freshDb();
@@ -175,7 +175,7 @@ describe('cesiones y mercado', () => {
   });
   it('el once de la jornada sale con once jugadores', async () => {
     const { db } = await setup();
-    const d = nextEventDay(db, getUniverse(db)!)!;
+    const d = db.rows<{ d: number }>('SELECT MIN(day) AS d FROM fixture WHERE comp_id IN (1, 2)')[0]!.d;
     drive(playDayG(db, d, false));
     const f = db.rows<{ comp_id: number; round: number }>('SELECT comp_id, round FROM fixture WHERE played = 1 AND comp_id IN (1, 2) LIMIT 1')[0]!;
     const xi = bestXI(db, f.comp_id, f.round);

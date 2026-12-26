@@ -12,13 +12,13 @@ import { FORMATION_NAMES, type Instructions, type SquadPlayer, PLANS, bestRole, 
 import { type BoardCam, type BoardShow, BoardView, SHOW0, isBoard } from './board';
 import { type Auto, LiveGame, type LiveOpts, type Speed, clearLive, savedLive, savedPrep } from './livegame';
 import { sound } from './sound';
-import { type BP, type CardTeam, LineupBoard, type Pick, RolePicker, TeamSheet, swapPids } from './pitch';
+import { type BP, type CardTeam, LineupBoard, type Pick, ReadBoard, RolePicker, TeamSheet, swapPids } from './pitch';
 import { MENTAL, Slider } from './tactics';
 import { FitBox, type RivalView } from './fitbox';
 import { PlanChips, ShapePicker } from './shapes';
 import { profile } from '../core/fit';
 import { scout } from '../core/plan';
-import { Icon, barColor, Loading, Rating, Shirt, Tabs, Toast, f1, f2, notifyChange, posEs, usePersist } from './kit';
+import { Icon, barColor, Loading, Rating, Shirt, Tabs, f1, f2, notifyChange, posEs, usePersist } from './kit';
 
 export function LiveScreen({ fixtureId, onDone }: { fixtureId: number; onDone: (saved: boolean) => void }) {
   const [game, setGame] = useState<LiveGame | null>(null);
@@ -61,7 +61,8 @@ function cardTeam(m: Match, tm: 0 | 1, coach: string | null): CardTeam {
   };
 }
 
-type TabK = 'feed' | 'tac' | 'stats' | 'rat';
+type TabK = 'feed' | 'tac' | 'stats' | 'rat' | 'riv';
+type Tip = ReturnType<Match['advice']>[number];
 function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean; onDone: (saved: boolean) => void }) {
   const { prep, me } = game;
   const m = game.match;
@@ -99,6 +100,23 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
   const [msg, setMsg] = useState<string | null>(null);
   const [advice, setAdvice] = useState<ReturnType<Match['advice']>>([]);
   const adviceAt = useRef(-1);
+  /** Consejos que ya se han enseñado encima del campo (o que has quitado). */
+  const seenTips = useRef(new Set<string>());
+  const [tip, setTip] = useState<Tip | null>(null);
+  /** Hace lo que propone tu entrenador: los cambios esperan a que pare el juego. */
+  const doTip = (a: Tip): string | null => {
+    const iv = a.iv!, T = m.tactic[me];
+    seenTips.current.add(a.text);
+    setTip(null);
+    let e: string | null;
+    if (iv.sub) {
+      e = game.act({ k: 'order', o: { subs: [[iv.sub.out, iv.sub.in]], t: iv.slots ? { ...T, slots: iv.slots, formation: guessFormation(iv.slots) } : null } });
+      if (!e && iv.instr) game.act({ k: 'apply', iv: { team: me, instr: iv.instr } });
+      if (!e && m.orders[me]) e = 'El cambio se hará en cuanto pare el juego';
+    } else e = game.act({ k: 'apply', iv });
+    setAdvice(m.advice(me).slice(0, 4));
+    return e;
+  };
 
   /* el campo y el bucle de dibujo */
   useEffect(() => {
@@ -134,7 +152,13 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
 
   useEffect(() => {
     game.onChange = () => {
-      if (Math.floor(m.t / 300) !== adviceAt.current || game.halfTime) { adviceAt.current = Math.floor(m.t / 300); if (!m.finished) setAdvice(m.advice(me).slice(0, 4)); }
+      if (Math.floor(m.t / 300) !== adviceAt.current || game.halfTime) { adviceAt.current = Math.floor(m.t / 300); if (!m.finished) {
+        const l = m.advice(me).slice(0, 4), a = m.teams[me].ai ? (m.onlySubs[me] ? 'cambios' : true) : false;
+        setAdvice(l);
+        // si algo es cosa tuya y corre prisa, se avisa encima del campo, donde estás mirando
+        const n = a === true ? undefined : l.find((x) => x.iv && x.prio >= 4 && (a === false || x.kind !== 'sub') && !seenTips.current.has(x.text));
+        setTip(n ?? null);
+      } }
       redraw();
     };
     game.onClock = () => { const t = m.minute(); if (clock.current) clock.current.textContent = t; if (gapClock.current) gapClock.current.textContent = t; };
@@ -249,7 +273,12 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
             <>
               {game.replay && <div className="replbar"><button className="repl" onClick={() => game.endReplay()}>REPETICIÓN <small>{game.replay.label} · toca para saltar</small></button><button className="rcam" onClick={() => game.nextReplayCam()}>Cámara</button></div>}
               {!game.playing && !m.finished && !game.replay && !game.halfTime && <button className="bigplay" onClick={() => game.play()}><Icon n="play" /><span>{resumed && !game.playing ? 'Seguir' : 'Pausa'}</span></button>}
-              {game.banner && !game.replay && <EventBanner key={`${game.banner.t}${game.banner.kind}`} e={game.banner} me={me} onGone={() => { game.banner = null; redraw(); }} />}
+              {msg && !game.replay && <StageMsg key={msg} text={msg} onGone={() => setMsg(null)} />}
+              {tip && !msg && !game.replay && !game.gap && !m.finished && (
+                <div className="tipbar"><div><b>{tip.text}</b><small>{tip.why}</small></div><button onClick={() => setMsg(doTip(tip) ?? null)}>Hacerlo</button><button className="no" aria-label="Ahora no" onClick={() => { seenTips.current.add(tip.text); setTip(null); }}>✕</button></div>
+              )}
+              {m.orders[me] && !m.finished && <button className="waitsub" onClick={() => { game.act({ k: 'order', o: null }); setMsg('Cambio anulado'); }}>🔁 {m.orders[me]!.subs.length === 1 ? 'Cambio' : `${m.orders[me]!.subs.length} cambios`} al parar el juego <small>anular</small></button>}
+              {game.banner && !msg && !game.replay && <EventBanner key={`${game.banner.t}${game.banner.kind}`} e={game.banner} me={me} onGone={() => { game.banner = null; redraw(); }} />}
             </>
           )}
         </div>
@@ -260,7 +289,7 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
               {([1, 2, ...(opts.mode === 'entero' ? [8] : [])] as Speed[]).map((s) => <button key={s} className={speed === s ? 'on' : ''} onClick={() => change({ speed: s })}>x{s}</button>)}
             </div>
             <button className={`chg pl ${plans ? 'on' : ''}`} onClick={() => { setPlans(!plans); setGear(false); }} disabled={m.finished} aria-label="Planes rápidos"><i>{m.planOf[me] && m.planOf[me] !== 'mio' ? PLANS[m.planOf[me] as keyof typeof PLANS].icon : '📋'}</i><span>Plan</span>{advice.some((a) => a.iv) && !m.teams[me].ai && <em>!</em>}</button>
-            <button className="chg" onClick={openSubs} disabled={m.finished} aria-label={`Equipo y cambios (quedan ${m.subsLeft[me]})`}><Icon n="swap" size={20} /><span>Equipo</span><em>{m.subsLeft[me]}</em></button>
+            <button className="chg" onClick={openSubs} disabled={m.finished} aria-label={`Equipo y cambios (quedan ${m.subsLeft[me]})`}><Icon n="swap" size={20} /><span>Equipo</span></button>
             <button className="ib" aria-label="Ajustes del partido" onClick={() => { setGear(!gear); setPlans(false); }}><Icon n="gear" /></button>
             <button className="ib" aria-label="Pantalla completa" onClick={full}><Icon n="full" /></button>
           </div>
@@ -270,10 +299,10 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
             <div className="gearback" onClick={() => setPlans(false)} />
             <div className="gearbox planbox">
               <h4>Cambiar el plan ahora</h4>
-              <PlanChips now={m.planOf[me]} mine onPick={(k) => { game.act({ k: 'apply', iv: m.planIv(me, k) }); setPlans(false); setMsg(k === 'mio' ? 'Vuelves a tu plan' : PLANS[k].name); }} />
+              <PlanChips now={m.planOf[me]} mine onPick={(k) => { game.act({ k: 'apply', iv: m.planIv(me, k) }); setPlans(false); }} />
               <p>{m.planOf[me] === 'mio' ? 'Juegas con la táctica que preparaste.' : m.planOf[me] ? PLANS[m.planOf[me] as keyof typeof PLANS].what : 'Táctica tocada durante el partido.'}</p>
-              {advice.filter((a) => a.iv).slice(0, 2).map((a) => (
-                <div key={a.text} className="advice"><div><b>{a.text}</b><div className="small muted">{a.why}</div></div><button className="small-btn" onClick={() => { const e = game.act({ k: 'apply', iv: a.iv! }); setPlans(false); setMsg(e ?? 'Hecho'); setAdvice(m.advice(me).slice(0, 4)); }}>Hacerlo</button></div>
+              {auto !== true && advice.filter((a) => a.iv && (auto === false || a.kind !== 'sub')).slice(0, 2).map((a) => (
+                <div key={a.text} className="advice"><div><b>{a.text}</b><div className="small muted">{a.why}</div></div><button className="small-btn" onClick={() => { setPlans(false); setMsg(doTip(a) ?? 'Hecho'); }}>Hacerlo</button></div>
               ))}
             </div>
           </>
@@ -318,10 +347,10 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
           {game.replays.length > 0 && (
             <div className="replist"><span>Repeticiones</span>{game.replays.map((g, i) => <button key={i} onClick={() => { game.pause(); game.startReplay(g); stage.current?.scrollIntoView({ block: 'start' }); }}>{g.kind === 'goal' ? '⚽' : '◎'} {g.label.split(' ')[0]}</button>)}</div>
           )}
-          <Tabs value={tab} onChange={setTab} small options={[['feed', 'Partido'], ['tac', 'Táctica'], ['stats', 'Estadísticas'], ['rat', 'Notas']]} />
+          <Tabs value={tab} onChange={setTab} small options={[['feed', 'Partido'], ['tac', 'Táctica'], ['riv', 'Rival'], ['rat', 'Notas'], ['stats', 'Datos']]} />
           {tab === 'feed' && (
             <>
-              <Assistant prep={prep} advice={advice} auto={auto} setAuto={pickAuto} apply={(iv) => { const e = game.act({ k: 'apply', iv }); setMsg(e ?? 'Hecho'); setAdvice(m.advice(me).slice(0, 4)); }} match={m} me={me} />
+              <Assistant prep={prep} advice={advice} auto={auto} setAuto={pickAuto} apply={(a) => setMsg(doTip(a) ?? 'Hecho')} game={game} me={me} />
               <section>
                 <ul className="feed">
                   {game.shown.filter((e) => e.kind !== 'foul' || e.team === me).slice(-40).reverse().map((e, i) => (
@@ -336,6 +365,7 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
             </>
           )}
           {tab === 'tac' && <LiveTactics game={game} me={me} openBoard={openSubs} />}
+          {tab === 'riv' && <RivalTab game={game} me={me} coach={prep.coaches?.[1 - me] ?? null} />}
           {tab === 'stats' && <LiveStats match={m} />}
           {tab === 'rat' && <LiveRatings match={m} me={me} />}
           {!m.finished && (
@@ -373,7 +403,6 @@ function LiveMatch({ game, resumed, onDone }: { game: LiveGame; resumed: boolean
           </div>
         </div>
       )}
-      <Toast text={msg} />
     </div>
   );
 }
@@ -458,17 +487,14 @@ function SubsSheet({ game, me, onClose }: { game: LiveGame; me: 0 | 1; onClose: 
 
   const confirm = () => {
     // primero los cambios (cada uno entra por uno que sale) y luego la colocación final
-    const pair = ins.map((id, k) => { const i = slots.findIndex((s) => s.pid === id); const o = slots0[i]!.pid; return [o !== null && outs.includes(o) ? o : null, id, k] as [number | null, number, number]; });
+    const pair = ins.map((id) => { const i = slots.findIndex((s) => s.pid === id); const o = slots0[i]!.pid; return [o !== null && outs.includes(o) ? o : null, id] as [number | null, number]; });
     const free = outs.filter((o) => !pair.some((p) => p[0] === o));
     for (const p of pair) p[0] ??= free.shift() ?? null;
-    for (const [o, i] of pair) {
-      if (o === null) continue;
-      const e = game.act({ k: 'apply', iv: { team: me, sub: { out: o, in: i } } });
-      if (e) return setErr(e);
-    }
-    if (moved || pair.length) game.act({ k: 'reform', t: { ...m.tactic[me], formation: form.f, memo: form.memo, slots } });
+    const subs = pair.filter((p): p is [number, number] => p[0] !== null), t = { ...m.tactic[me], formation: form.f, memo: form.memo, slots };
+    const e = game.act({ k: 'order', o: { subs, t } });
+    if (e) return setErr(e);
     // de los cambios ya avisa el rótulo del partido
-    onClose(ins.length ? '' : 'Colocación cambiada');
+    onClose(m.orders[me] ? 'Se hará en cuanto pare el juego' : ins.length ? '' : 'Colocación cambiada');
   };
 
   const toFormation = (f: string) => {
@@ -486,8 +512,9 @@ function SubsSheet({ game, me, onClose }: { game: LiveGame; me: 0 | 1; onClose: 
         <button className="xbtn" aria-label="Cerrar" onClick={() => onClose(null)}>✕</button>
       </header>
       <div className="sheet-body">
-        <PlanChips now={m.planOf[me]} mine onPick={(k) => { game.act({ k: 'apply', iv: m.planIv(me, k) }); onClose(k === 'mio' ? 'Vuelves a tu plan' : PLANS[k].name); }} />
-        {recs.length > 0 && (
+        <PlanChips now={m.planOf[me]} mine onPick={(k) => { game.act({ k: 'apply', iv: m.planIv(me, k) }); onClose(''); }} />
+        {m.orders[me] && <p className="small waitnote">Tienes {m.orders[me]!.subs.length === 1 ? 'un cambio pedido' : 'cambios pedidos'} para la próxima parada. Si confirmas otros, sustituyen a esos.</p>}
+        {recs.length > 0 && !(m.teams[me].ai && !m.onlySubs[me]) && (
           <details className="recs" open>
             <summary>Lo que haría tu entrenador</summary>
             {recs.map((a) => <div key={a.text} className="advice"><div><b>{a.text}</b><div className="small muted">{a.why}</div></div><button className="small-btn" onClick={() => tryRec(a.iv!)}>{a.iv!.slots || a.iv!.sub ? 'Ver' : 'Hacerlo'}</button></div>)}
@@ -569,26 +596,23 @@ function LiveStats({ match }: { match: Match }) {
 }
 
 function LiveRatings({ match, me }: { match: Match; me: 0 | 1 }) {
-  const sides = [me, (1 - me) as 0 | 1];
+  const [tm, setTm] = useState<0 | 1>(me);
+  const list = match.P.filter((p) => p.team === tm && (p.on || p.exitT !== null)).map((p) => ({ p, v: match.finished ? p.st.rating : match.liveRating(p) })).sort((a, b) => b.v - a.v);
   return (
-    <>
-      {sides.map((tm) => (
-        <section key={tm}>
-          <h3><Shirt kit={match.teams[tm].kit} size={18} /> {match.teams[tm].name}</h3>
-          <div className="lineup">
-            {match.P.filter((p) => p.team === tm && (p.on || p.exitT !== null)).sort((a, b) => b.st.rating - a.st.rating).map((p) => (
-              <div key={p.i} className={`lrow ${p.on ? '' : 'off'}`}>
-                <span className="num">{p.info.shirt}</span>
-                <span className="pp">{posEs(p.pos)}</span>
-                <span className="nm">{p.info.short}{p.st.goals ? ` ⚽${p.st.goals > 1 ? '×' + p.st.goals : ''}` : ''}{p.st.assists ? ` 🅰${p.st.assists > 1 ? '×' + p.st.assists : ''}` : ''}{p.st.yellow ? ' 🟨' : ''}{p.st.red ? ' 🟥' : ''}</span>
-                <span className="small muted">{p.st.passes_ok}/{p.st.passes} pases</span>
-                <Rating v={match.finished ? p.st.rating : match.liveRating(p)} />
-              </div>
-            ))}
+    <section>
+      <div className="seg">{([me, (1 - me)] as (0 | 1)[]).map((k) => <button key={k} className={tm === k ? 'on' : ''} onClick={() => setTm(k)}>{match.teams[k].name}</button>)}</div>
+      <div className="lineup">
+        {list.map(({ p, v }) => (
+          <div key={p.i} className={`lrow ${p.on ? '' : 'off'}`}>
+            <span className="num">{p.info.shirt}</span>
+            <span className="pp">{posEs(p.pos)}</span>
+            <span className="nm">{p.info.short}{p.st.goals ? ` ⚽${p.st.goals > 1 ? '×' + p.st.goals : ''}` : ''}{p.st.assists ? ` 🅰${p.st.assists > 1 ? '×' + p.st.assists : ''}` : ''}{p.st.yellow ? ' 🟨' : ''}{p.st.red ? ' 🟥' : ''}</span>
+            <span className="small muted">{p.st.passes_ok}/{p.st.passes} pases</span>
+            <Rating v={v} />
           </div>
-        </section>
-      ))}
-    </>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -601,11 +625,14 @@ function EventBanner({ e, me, onGone }: { e: MatchEvent; me: 0 | 1; onGone: () =
   return <div className={`evbanner ${e.kind} ${good ? 'good' : 'bad'}`}>{EV_ICON[e.kind]} {e.kind === 'goal' ? '¡GOOOL! ' : ''}{e.text}</div>;
 }
 
-function Assistant({ prep, advice, auto, setAuto, apply, match, me }: { prep: LivePrep; advice: ReturnType<Match['advice']>; auto: Auto; setAuto: (v: Auto) => void; apply: (iv: NonNullable<ReturnType<Match['advice']>[number]['iv']>) => void; match: Match; me: 0 | 1 }) {
-  const name = prep.assistant?.name ?? 'Tu entrenador';
-  const [done, setDone] = useState<Set<string>>(new Set());
+function Assistant({ prep, advice, auto, setAuto, apply, game, me }: { prep: LivePrep; advice: Tip[]; auto: Auto; setAuto: (v: Auto) => void; apply: (a: Tip) => void; game: LiveGame; me: 0 | 1 }) {
+  const match = game.match, name = prep.assistant?.name ?? 'Tu entrenador';
   const t = match.t / 60;
   const showChanges = t < 2 && prep.changes.length > 0;
+  // lo que lleva él no se te pide a ti: solo se cuenta lo que ha hecho
+  const list = auto === true ? [] : advice.filter((a) => auto === false || a.kind !== 'sub');
+  const done = auto === false ? [] : game.shown.filter((e) => e.team === me && (e.kind === 'sub' || e.kind === 'tactic')).slice(-4).reverse();
+  const a = match.stats[me].xg, b = match.stats[1 - me]!.xg;
   return (
     <section className="assist">
       <div className="ahead">
@@ -616,29 +643,51 @@ function Assistant({ prep, advice, auto, setAuto, apply, match, me }: { prep: Li
         </div>
       </div>
       {showChanges && <p className="small">Antes de empezar: {prep.changes.join('; ')}.</p>}
-      {t < 1 && <p className="small">Tranquilo, te iré avisando de lo que vea durante el partido.</p>}
-      {advice.length === 0 && t >= 1 && <p className="small muted">Ahora mismo no cambiaría nada.</p>}
-      {advice.map((a, i) => (
-        <div key={i} className="advice">
-          <div>
-            <b>{a.text}</b>
-            <div className="small muted">{a.why}</div>
-          </div>
-          {a.iv && !done.has(a.text) && (
-            <button className="small-btn" onClick={() => { apply(a.iv!); setDone(new Set([...done, a.text])); }}>Hacerlo</button>
-          )}
-          {done.has(a.text) && <span className="good small">Hecho</span>}
+      {auto === true && <p className="small muted">{done.length ? 'Lo último que ha hecho:' : 'Él se encarga de los cambios y de la táctica. Aquí verás lo que vaya tocando.'}</p>}
+      {auto === 'cambios' && done.length > 0 && <p className="small muted">Lo último que ha hecho:</p>}
+      {done.map((e, i) => <div key={i} className="didit small"><span className="t">{e.min}</span><span>{EV_ICON[e.kind]} {e.text}</span></div>)}
+      {auto !== true && list.length === 0 && t >= 1 && <p className="small muted">Ahora mismo no cambiaría nada.</p>}
+      {list.map((x) => (
+        <div key={x.text} className="advice">
+          <div><b>{x.text}</b><div className="small muted">{x.why}</div></div>
+          {x.iv && <button className="small-btn" onClick={() => apply(x)}>Hacerlo</button>}
         </div>
       ))}
-      {t >= 5 && (() => {
-        const a = match.stats[me].xg, b = match.stats[1 - me]!.xg;
-        const txt = Math.abs(a - b) < 0.25 ? 'Partido igualado.' : a > b ? 'Estamos generando más que ellos.' : 'Ellos están llegando más que nosotros.';
-        return <p className="small muted">{txt} xG {f1(a)} – {f1(b)} · posesión {Math.round((match.stats[me].poss / Math.max(1, match.stats[0].poss + match.stats[1].poss)) * 100)} %</p>;
-      })()}
+      {t >= 5 && <p className="small muted">{Math.abs(a - b) < 0.25 ? 'Partido igualado.' : a > b ? 'Estamos generando más que ellos.' : 'Ellos están llegando más que nosotros.'} xG {f1(a)} – {f1(b)} · posesión {Math.round((match.stats[me].poss / Math.max(1, match.stats[0].poss + match.stats[1].poss)) * 100)} %</p>}
     </section>
   );
 }
 
+/** Aviso corto dentro del campo: abajo del todo no se veía. */
+function StageMsg({ text, onGone }: { text: string; onGone: () => void }) {
+  useEffect(() => { const t = setTimeout(onGone, 3200); return () => clearTimeout(t); }, [text, onGone]);
+  return <div className="evbanner stmsg" role="status" onClick={onGone}>{text}</div>;
+}
+
+const lvl = (v: number, w: [string, string, string]) => (v < 40 ? w[0] : v > 60 ? w[2] : w[1]);
+/** El rival: cómo está puesto, qué notas llevan, a qué juegan y todo lo que han ido cambiando. */
+function RivalTab({ game, me, coach }: { game: LiveGame; me: 0 | 1; coach: string | null }) {
+  const m = game.match, op = (1 - me) as 0 | 1, T = m.tactic[op], I = T.instr;
+  const log = game.shown.filter((e) => e.team === op && (e.kind === 'tactic' || e.kind === 'sub')).reverse();
+  const rows: [string, string][] = [
+    ['Mentalidad', MENTAL[I.mentality - 1] ?? ''], ['Presión', lvl(I.press, ['Esperan atrás', 'Media', 'Arriba'])], ['Defensa', lvl(I.line, ['Hundida', 'A media altura', 'Adelantada'])],
+    ['Balón', `${lvl(I.passing, ['En corto', 'Mixto', 'Directo'])}, ${lvl(I.tempo, ['pausado', 'ritmo normal', 'rápido'])}`], ['Entran por', { mix: 'Todos lados', left: 'Su izquierda', center: 'El centro', right: 'Su derecha' }[I.focus]], ['Al robar', I.counter ? 'Salen a la contra' : 'Se ordenan'],
+  ];
+  const man = m.man[op], two = m.two[op], nm = (i: number) => m.P[i]!.info.short;
+  return (
+    <section>
+      <h3><Shirt kit={m.teams[op].kit} size={18} /> {m.teams[op].name} · {T.formation}</h3>
+      {coach && <p className="small muted">Entrenador: {coach}</p>}
+      <ReadBoard slots={T.slots.map((s, i) => ({ ...s, pid: m.onPitch[op].map((k) => m.P[k]!).find((p) => p.slot === i)?.info.id ?? null }))} kit={m.teams[op].kit} gk={gkKitsOf(m.teams[0].kit, m.teams[1].kit)[op]}
+        players={new Map(m.P.filter((p) => p.team === op).map((p) => [p.info.id, { short: p.info.short, shirt: p.info.shirt, note: m.finished ? p.st.rating : m.liveRating(p), cond: Math.round(p.energy), tag: `${p.st.goals ? '⚽' : ''}${p.sentOff ? '🟥' : p.yellow ? '🟨' : ''}${p.usedSub ? '🔁' : ''}` }]))} />
+      <div className="kvs">{rows.map(([k, v]) => <div key={k}><small>{k}</small><b>{v}</b></div>)}</div>
+      {man && <p className="small">Marcan al hombre a <b>{nm(man.to)}</b> con {nm(man.by)}.</p>}
+      {two && <p className="small">Le hacen 2 contra 1 a <b>{nm(two.to)}</b>.</p>}
+      <h4>Lo que han cambiado</h4>
+      {log.length ? log.map((e, i) => <div key={i} className="didit small"><span className="t">{e.min}</span><span>{EV_ICON[e.kind]} {e.text}</span></div>) : <p className="small muted">De momento, nada: siguen como empezaron.</p>}
+    </section>
+  );
+}
 
 function LiveTactics({ game, me, openBoard }: { game: LiveGame; me: 0 | 1; openBoard: () => void }) {
   const m = game.match;

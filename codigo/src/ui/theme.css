@@ -427,3 +427,38 @@ nav.bottom .ic { position: relative; }
 .ohead .ri b, .ohead .ri small { display: block; } .ohead .ri small { font-weight: 400; color: var(--muted); font-size: 0.8rem; }
 .planchips button { padding: 6px 2px; } .planchips button b { overflow-wrap: normal; } @media (max-width: 400px) { .planchips button b { font-size: 0.7rem; letter-spacing: -0.01em; } .sheet .planchips button b { font-size: 0.8rem; } }
 .sheet .planchips button { padding: 0 11px; gap: 6px; }
+
+/* ---- 2.3 ---- */
+.minitbl { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.94rem; }
+.minitbl th { font-weight: 500; font-size: 0.76rem; color: var(--muted); text-align: right; padding: 0 4px 6px; }
+.minitbl td { text-align: right; padding: 0 4px; height: 42px; border-top: 1px solid var(--line); white-space: nowrap; }
+.minitbl th:first-child, .minitbl td:first-child { text-align: center; width: 30px; padding-left: 0; }
+.minitbl th:nth-child(2), .minitbl td:nth-child(2) { text-align: left; max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.minitbl tr.me td { background: var(--me); font-weight: 650; }
+.minitbl tr.cutrow td { height: 14px; color: var(--muted); font-size: 0.8rem; line-height: 0.6; text-align: center; }
+.minitbl .form i { width: 1.2em; font-size: 0.62rem; }
+.tipbar { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 6; display: flex; gap: 8px; align-items: center; background: rgba(8, 14, 11, 0.93); color: #edf4ef; border-radius: 12px; padding: 8px 8px 8px 12px; animation: pop 0.25s ease-out; }
+.tipbar > div { flex: 1; min-width: 0; line-height: 1.2; } .tipbar b { display: block; font-size: 0.9rem; } .tipbar small { color: #b4c4ba; font-size: 0.76rem; }
+.tipbar button { min-height: 38px; padding: 0 12px; margin: 0; background: #b7ee4e; color: #11190a; font-size: 0.86rem; } .tipbar button.no { background: transparent; color: #edf4ef; padding: 0 8px; }
+.evbanner.stmsg { z-index: 7; white-space: normal; width: max-content; text-align: center; }
+.waitsub { position: absolute; left: 8px; top: 8px; z-index: 5; min-height: 32px; margin: 0; padding: 0 10px; border-radius: 16px; background: rgba(8, 14, 11, 0.86); color: #edf4ef; font-size: 0.8rem; font-weight: 600; } .waitsub small { color: #ffd866; margin-left: 5px; text-decoration: underline; }
+.waitnote { background: var(--card2); border-radius: 10px; padding: 8px 10px; }
+.didit { display: flex; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); } .didit .t { color: var(--muted); min-width: 38px; }
+.kvs { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 14px; margin: 12px 0; } .kvs > div { padding: 7px 0; border-bottom: 1px solid var(--line); line-height: 1.25; } .kvs small { display: block; color: var(--muted); font-size: 0.76rem; } .kvs b { font-weight: 600; font-size: 0.92rem; }
+.lfield.readonly { pointer-events: none; }
+
+.pausebox b { display: block; } .pausebox p { margin: 4px 0 0; }
+.ng { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; min-height: 40px; border-top: 1px solid var(--line); font-size: 0.92rem; } .ng:first-of-type { border-top: 0; }
+.ng > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ng .l { text-align: right; } .ng i { font-style: normal; } .ng b { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; } .ng b small { font-weight: 400; color: var(--muted); }
+.ng .gl { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 10px; justify-content: center; padding-bottom: 8px; }
+.minitbl.nt td:nth-child(n+3), .minitbl.nt th:nth-child(n+3) { min-width: 30px; } .bigflag { font-size: 2.3rem; line-height: 1; }
+.trophies { display: grid; gap: 8px; } .trophies > div { display: flex; gap: 12px; align-items: center; } .trophies b { flex: 0 0 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-family: var(--disp); font-size: 1.35rem; background: #f2c84b; color: #2b2105; }
+.trophies small, .tops small, .ranks small, .recl small, .srow small { display: block; font-weight: 400; font-size: 0.8rem; line-height: 1.3; }
+.tops { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .tops button { display: flex; gap: 10px; align-items: center; text-align: left; margin: 0; padding: 9px 10px; min-height: 58px; background: var(--card2); color: var(--ink); border: 0; } .tops b { font-family: var(--disp); font-size: 1.45rem; min-width: 1.4em; text-align: center; } .tops span { min-width: 0; font-weight: 600; font-size: 0.9rem; line-height: 1.2; overflow-wrap: anywhere; }
+.ranks { list-style: none; margin: 8px 0 0; padding: 0; } .ranks li { display: flex; align-items: center; gap: 10px; min-height: 48px; border-top: 1px solid var(--line); cursor: pointer; } .ranks i { font-style: normal; color: var(--muted); width: 1.7em; text-align: right; font-size: 0.86rem; } .ranks span { flex: 1; min-width: 0; font-weight: 600; line-height: 1.25; } .ranks li > b { font-size: 1.1rem; font-variant-numeric: tabular-nums; } .ranks li.gone span { font-weight: 500; }
+.recl { list-style: none; margin: 0; padding: 0; } .recl li { display: flex; gap: 12px; align-items: center; min-height: 50px; border-top: 1px solid var(--line); } .recl li:first-child { border-top: 0; } .recl span { flex: 1; min-width: 0; font-weight: 550; line-height: 1.25; } .recl li > b { font-size: 1.1rem; white-space: nowrap; }
+.srow { display: flex; gap: 12px; align-items: center; } .srow > b { font-family: var(--disp); font-size: 1.6rem; min-width: 1.9em; } .srow span { font-weight: 600; } .seas p { margin: 6px 0 0; }
+.nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 5px; max-height: 46vh; overflow-y: auto; margin: 0 0 10px; } .nums button { margin: 0; padding: 0; min-height: 44px; background: var(--card2); color: var(--ink); border: 1.5px solid transparent; font-variant-numeric: tabular-nums; } .nums button.used { opacity: 0.42; } .nums button.on { border-color: var(--accent); opacity: 1; background: color-mix(in srgb, var(--accent) 24%, var(--card2)); }
+.shirtbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 6px 0; } .shirtbar label { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; } .shirtbtn { min-height: 34px; padding: 0 10px; margin: 0 0 0 6px; background: var(--card2); color: var(--ink); font-size: 0.84rem; }
+.compbadge.c8, .compbadge.c9, .compbadge.c13, .compbadge.c14 { color: #2b2105; background: #f2c84b; border-color: #f2c84b; }
+main select { max-width: 100%; }

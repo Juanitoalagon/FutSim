@@ -259,7 +259,7 @@ export function LineupBoard({ slots, players, bench, rest, kit, gkKit, busy, onM
           return (
             <div key={i} style={cell(s.row, s.col)} className={`lchip ${on ? 'on' : ''} ${target === `s${i}` ? 'over' : ''} ${drag && 'slot' in drag.pick && drag.pick.slot === i ? 'ghosted' : ''} ${m ?? ''}`} onPointerDown={down({ slot: i })} onContextMenu={(e) => e.preventDefault()}>
               <span className="cs"><Shirt kit={s.row === 0 ? gk : kit} size={42} num={p?.shirt ?? null} />{p && <em className={rc(v)}>{Math.round(v)}</em>}{z && <em className={`alt ${rc(z.best)}`}>{Math.round(z.best)}</em>}</span>
-              {p?.note !== undefined && <span className={`cnote ${nc(p.note)}`}>{p.note.toFixed(1).replace('.', ',')}</span>}
+              {p?.note !== undefined && !z && <span className={`cnote ${nc(p.note)}`}>{p.note.toFixed(1).replace('.', ',')}</span>}
               {p?.tag && <span className="ctag">{p.tag}</span>}
               <b>{p ? last(p.short) : 'Vacío'}</b>
               <small>{ROLE[s.role]?.short}{m === 'in' ? ' · entra' : ''}</small>
@@ -288,6 +288,28 @@ export function LineupBoard({ slots, players, bench, rest, kit, gkKit, busy, onM
           })()}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Un equipo sobre el campo, solo para mirar: dorsal, nota de hoy y físico. */
+export function ReadBoard({ slots, players, kit, gk }: { slots: Slot[]; kit: Kit; gk: Kit; players: Map<number, { short: string; shirt: number | null; note: number; cond: number; tag?: string }> }) {
+  return (
+    <div className="lfield readonly">
+      <PitchLines />
+      {slots.map((s, i) => {
+        const p = s.pid !== null ? players.get(s.pid) : undefined;
+        if (!p) return null;
+        return (
+          <div key={i} style={cell(s.row, s.col)} className="lchip">
+            <span className="cs"><Shirt kit={s.row === 0 ? gk : kit} size={38} num={p.shirt} /></span>
+            <span className={`cnote ${nc(p.note)}`}>{p.note.toFixed(1).replace('.', ',')}</span>
+            <b>{last(p.short)}</b>
+            <small>{p.tag || ROLE[s.role]?.short}</small>
+            <i className="cond"><i style={{ width: `${p.cond}%` }} className={p.cond < 60 ? 'low' : p.cond < 80 ? 'mid' : ''} /></i>
+          </div>
+        );
+      })}
     </div>
   );
 }
