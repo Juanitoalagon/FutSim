@@ -1,16 +1,22 @@
-FutSim 1.2.0
+FutSim 2.4.0
 
 SI YA TIENES EL REPOSITORIO (actualizar)
 1. Descomprime el zip.
-2. En https://github.com/juanitoalagon/FutSim: Add file > Upload files, arrastra TODO lo de dentro (o solo la carpeta docs, que es la app) y Commit changes.
+2. En https://github.com/juanitoalagon/FutSim: Add file > Upload files, arrastra la carpeta docs (es la app entera) y Commit changes.
+   Si quieres, sube tambien README.md y ROADMAP.md.
+   La carpeta codigo es opcional: lo de dentro va suelto, en la raiz del repositorio, y en otra subida (GitHub admite 100 archivos cada vez).
 3. Espera 1-2 minutos y abre https://juanitoalagon.github.io/FutSim/ . Si sale la version vieja, cierra la app y vuelve a abrirla.
    Abajo de la pantalla Club > Ayuda pone la version. Tu partida sigue en el movil.
 
+MAS LIGAS Y JUGADORES (futsim-extra.json, va aparte)
+Guardalo en el movil y, dentro de la partida: Club > Datos > Mas ligas y jugadores > Elegir archivo.
+En una partida nueva se usa solo si ya lo cargaste una vez.
+
 SI ES LA PRIMERA VEZ
-1. Crea un repositorio nuevo en GitHub (por ejemplo FutSim) y sube TODO el contenido.
+1. Crea un repositorio nuevo en GitHub (por ejemplo FutSim) y sube la carpeta docs y los dos .md.
 2. Settings > Pages > Deploy from a branch > main > /docs > Save.
 
-No subas el archivo de plantillas reales (futsim-plantillas-*.json): es solo para tu movil.
+No subas el archivo de plantillas reales (futsim-plantillas-*.json) ni futsim-extra.json: son solo para tu movil.
 
 INSTALAR EN EL MOVIL
 Abre la direccion en Chrome y pulsa Instalar (en la portada o en Club > Datos).
