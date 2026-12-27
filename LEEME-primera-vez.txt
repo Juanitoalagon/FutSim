@@ -1,4 +1,4 @@
-FutSim 2.4.0
+FutSim 2.6.0
 
 SI YA TIENES EL REPOSITORIO (actualizar)
 1. Descomprime el zip.
@@ -9,7 +9,7 @@ SI YA TIENES EL REPOSITORIO (actualizar)
    Abajo de la pantalla Club > Ayuda pone la version. Tu partida sigue en el movil.
 
 MAS LIGAS Y JUGADORES (futsim-extra.json, va aparte)
-Guardalo en el movil y, dentro de la partida: Club > Datos > Mas ligas y jugadores > Elegir archivo.
+Guardalo en el movil y, dentro de la partida: Club > Partida y datos > Mas ligas y jugadores > Elegir archivo.
 En una partida nueva se usa solo si ya lo cargaste una vez.
 
 SI ES LA PRIMERA VEZ
@@ -19,6 +19,6 @@ SI ES LA PRIMERA VEZ
 No subas el archivo de plantillas reales (futsim-plantillas-*.json) ni futsim-extra.json: son solo para tu movil.
 
 INSTALAR EN EL MOVIL
-Abre la direccion en Chrome y pulsa Instalar (en la portada o en Club > Datos).
+Abre la direccion en Chrome y pulsa Instalar (en la portada o en Club > Partida y datos).
 En Xiaomi, si no aparece el icono: Ajustes > Aplicaciones > Gestionar aplicaciones > Chrome > Otros permisos >
 Accesos directos en la pantalla de inicio > Permitir. Luego repite.

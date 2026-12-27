@@ -2,43 +2,40 @@
 
 Simulador y gestión de fútbol para el móvil. Funciona sin conexión y todo se guarda en el dispositivo (SQLite en el navegador). Hecho con la misma base que *Basketball Manager Advanced*.
 
-**Versión 2.4.0**
+**Versión 2.6.0**
 
-## Novedades de la 2.4
+## Novedades de la 2.6
 
-**Torneos de clubes del mundo**
+**Ver el partido**
 
-- **Copa Intercontinental** cada diciembre: el campeón de la Champions espera en la final al que sale de los demás continentes.
-- **Mundial de Clubes** de 32 equipos cada cuatro años (junio de 2029, 2033…), con ocho grupos, cuadro y premios. Europa lleva 12, por títulos y resultados de los cuatro años anteriores.
-- Clubes reales de Sudamérica, Norteamérica, Asia, África y Oceanía.
+- **Todo a escala real**: jugadores de 1,82 m, porterías de 2,44 y balón más pequeño. Si los prefieres grandes, en el engranaje está «Tamaño de los jugadores».
+- **Once cámaras**, con botón propio sobre el campo: cerca, todo el campo, televisión, tribuna contraria, a lo largo, tras la portería, tras el balón, a pie de campo, desde arriba, dron y **libre** (se gira con un dedo y se acerca con dos). Las repeticiones también las usan.
 
-**Más ligas y jugadores** (con el archivo adicional de plantillas, que no va en el repositorio)
+**Tiempo**
 
-- **Primeira Liga**, **Championship**, **Süper Lig** y **MLS** (30 equipos, 34 jornadas) con calendario y clasificación.
-- **Agentes libres** conocidos que siguen sin equipo.
-- El resto de **clubes que juegan en Europa** con sus plantillas.
-- De los demás países, los mejores jugadores y los que van con su selección, cada uno en su club.
-- **Primera Federación** con sus jugadores, puesto a puesto, y una media que sale de cómo les va esta temporada.
-- Se añade al empezar o **a una partida en marcha**, en Club › Datos › Más ligas y jugadores. Tu equipo y lo que ya has jugado no cambian.
+- **Despejado, nublado, lluvia, lluvia fuerte y nieve**, según el mes y la ciudad. Se ve en Inicio antes de jugar.
+- **Cambia el juego**: con agua el balón corre más y se controla peor; con mucha agua o nieve falla el pase en corto, se corre menos y se cansan antes. Tu entrenador y los rivales lo tienen en cuenta. Con nieve, balón naranja.
+- Se puede quitar en Club › Ajustes.
 
-**Arreglos**
+**Táctica**
 
-- Algún club rival podía empezar el verano sin porteros en la plantilla. Ya no.
-- **Mercado** se abre mucho antes: los recomendados tardaban varios segundos.
-- Al buscar a un jugador **por su nombre** se mira en todo el mundo, no solo en tu país.
+- **23 formaciones** (había 11), cada una con una frase de para qué sirve.
+- **Seis planes rápidos más**: Posesión, Presión total, Por las bandas, Por dentro, Balón largo y Dormir el partido.
+- **Tres formas nuevas**: laterales por dentro, el mediapunta al área y cinco en el medio.
+- **La media sube en el rol que mejor le va** a cada uno, hasta 4 puntos («62 +3»). El precio sigue saliendo de su media.
 
 Lo de las versiones anteriores está en `CAMBIOS.md`.
 
 ## Qué trae
 
 - **LaLiga EA Sports y LaLiga Hypermotion 2026-27** con los 42 clubes reales (nombre, ciudad, estadio y colores), **Copa del Rey** a partido único y **play-off de ascenso**. Debajo, la **Primera Federación** en dos grupos (Real Zaragoza, Huesca, Mirandés, Cultural…), de donde suben 4 cada verano.
-- **Plantillas provisionales inventadas** (25 por club, nivel parecido al real) hasta que importas las reales en *Club › Datos*.
+- **Plantillas provisionales inventadas** (25 por club, nivel parecido al real) hasta que importas las reales en *Club › Partida y datos*.
 - **Motor de partido posicional**: 22 jugadores se mueven según formación, rol e instrucciones; pases, regates, centros, tiros, faltas, tarjetas, balón parado, fueras de juego, lesiones y cansancio salen de sus atributos (los 34 de EA). Calibrado con medias de LaLiga: unos 2,7 goles, 25 tiros, 82 % de acierto en el pase, 26 faltas, 4-5 amarillas y 10 córners por partido; el local gana ~45 % y empata ~26 %.
-- **Directo desde arriba con chapas**, con cámaras De cerca, Campo entero y De pie.
+- **Directo en 3D** con muñecos (o desde arriba con chapas), con once cámaras.
 - **Entrenador**: previa del rival con consejos, avisos en directo (cansancio, amarillas, quién no está en el partido, cómo va el xG) con botón «Hacerlo», y puedes delegarle los cambios o todo.
-- **Pizarra táctica tipo Football Manager**: 11 formaciones o la tuya propia moviendo huecos por 30 zonas. Al tocar un jugador, cada zona muestra **su media allí y el rol en el que rinde mejor**. 26 roles con su propia media (lateral defensivo, lateral ofensivo, lateral por dentro, carrilero, pivote, organizador, interior llegador, extremo a pierna cambiada, falso 9, ariete…), que cambian cómo se mueve el jugador. Instrucciones de ataque (mentalidad, pase, ritmo, amplitud, centros, por dónde jugar, contragolpe…) y de defensa (línea, presión, compactación, entradas, fuera de juego). Lanzadores, capitán y banquillo de 9.
+- **Pizarra táctica tipo Football Manager**: 23 formaciones o la tuya propia moviendo huecos por 30 zonas. Al tocar un jugador, cada zona muestra **su media allí y el rol en el que rinde mejor**. 26 roles con su propia media (lateral defensivo, lateral ofensivo, lateral por dentro, carrilero, pivote, organizador, interior llegador, extremo a pierna cambiada, falso 9, ariete…), que cambian cómo se mueve el jugador. Instrucciones de ataque (mentalidad, pase, ritmo, amplitud, centros, por dónde jugar, contragolpe…) y de defensa (línea, presión, compactación, entradas, fuera de juego). Lanzadores, capitán y banquillo de 9.
 - Cada equipo de la IA juega distinto según sus jugadores (y el estilo de la casa) y prepara el partido según el rival.
-- **Estadísticas**: clasificación con xG, jornadas, líderes (goles, asistencias, nota, xG, pases clave, regates, duelos, porterías a cero…), estadísticas de equipo, ficha del partido con xG por minutos, notas, relato y mapa de calor de la temporada de cada jugador.
+- **Estadísticas**: clasificación con xG, jornadas, líderes (goles, asistencias, nota, xG, pases clave, regates, duelos, porterías a cero…), estadísticas de equipo, ficha del partido con quién apretaba en cada momento, notas, relato y mapa de calor de la temporada de cada jugador.
 - **Mercado** en verano y enero: buscar, ofertar (traspaso, sueldo y años con contraofertas), agentes libres, ofertas de la IA por tus jugadores, transferibles, renovaciones, rescisiones, máximo 3 extracomunitarios convocados. La IA ficha durante las ventanas.
 - **Fin de temporada**: ascensos y descensos, evolución de los jugadores (jóvenes hacia su potencial, veteranos a la baja), retiradas, contratos que acaban, canteranos y temporadas sin fin.
 - Copias de la partida (.futsim) para pasarla entre móvil y ordenador.
@@ -67,7 +64,7 @@ La web publicada **no lleva jugadores reales**: las plantillas reales se cargan 
 
 **No subas ese archivo al repositorio**: es para uso personal. La web publicada solo lleva datos inventados.
 
-En una partida ficticia también puedes cargar un CSV o el JSON antiguo de FIFA Index desde *Club › Datos* (reemplaza las plantillas de los clubes que reconozca).
+En una partida ficticia también puedes cargar un CSV o el JSON antiguo de FIFA Index desde *Club › Partida y datos* (reemplaza las plantillas de los clubes que reconozca).
 
 ## Desarrollo
 

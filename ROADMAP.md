@@ -8,8 +8,7 @@ Ordenadas por lo que creo que más aporta:
 4. **Carrera de entrenador**: ofertas de otros clubes y cambiar de equipo sin empezar de cero.
 5. **Ligas femeninas** (el extractor ya las lee con `FCX.start({ women: true })`; falta separar los mundos).
 6. Todos los partidos europeos con el motor (ahora, solo los tuyos).
-7. Avatares generados más variados. No se usan fotos reales.
-
+7. **Más vida en el 3D**: celebraciones propias y entrada de los equipos.
 8. **Charla del descanso** y capitán que influya en la moral durante el partido.
 9. **Forma real de otras ligas** (ahora solo la española).
 
