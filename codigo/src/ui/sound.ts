@@ -2,6 +2,7 @@
 let ctx: AudioContext | null = null;
 let master: GainNode, crowd: GainNode, band: BiquadFilterNode, noise: AudioBuffer;
 let on = false;
+let agua: GainNode | null = null, llueve = 0;
 function setup() {
   ctx = new AudioContext();
   noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
@@ -22,6 +23,9 @@ function setup() {
   s.loop = true;
   s.connect(band).connect(crowd).connect(master);
   s.start();
+  // la lluvia: el mismo ruido, solo lo agudo
+  const r = ctx.createBufferSource(), hp = ctx.createBiquadFilter(); agua = ctx.createGain(); agua.gain.value = llueve;
+  r.buffer = noise; r.loop = true; r.playbackRate.value = 1.9; hp.type = 'highpass'; hp.frequency.value = 2600; r.connect(hp).connect(agua).connect(master); r.start();
 }
 function swell(g: number, up: number, hold: number, down: number, freq: number) {
   if (!ctx || !on) return;
@@ -42,6 +46,8 @@ function swell(g: number, up: number, hold: number, down: number, freq: number) 
 }
 export const sound = {
   get on() { return on; },
+  /** Cuánto llueve (0 a 1). */
+  rain(k: number) { llueve = k; if (ctx && agua) agua.gain.setTargetAtTime(k, ctx.currentTime, 0.4); },
   toggle(v: boolean) {
     on = v;
     try {

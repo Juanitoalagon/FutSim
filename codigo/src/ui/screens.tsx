@@ -1,14 +1,15 @@
 /** Pantallas: inicio, plantilla, ficha, competición, partido, mercado, club y datos. */
+import { CLIMA } from '../core/weather';
 import { useEffect, useMemo, useState } from 'react';
 import { call, setProgressListener } from '../db/client';
 import { ATTR_GROUPS, ATTR_LABEL, POS_NAME, type Pos, attrColor } from '../core/attributes';
 import { ROLE, rolesFor } from '../core/tactics';
-import { styleEs } from '../core/styles';
+import { styleEs, styleWhat } from '../core/styles';
 import type { AdvanceResult } from '../core/game';
 import { clearLive, savedLive } from './livegame';
 import type { FixtureView } from '../core/queries';
 import {
-  Back, Bar, Confirm, Modal, barColor, Cupo, Loading, Ovr, PosTag, Rating, Shirt, Table, Tabs, Toast, country, f0, f1, f2, money, notifyChange, pct, posEs, seasonLabel, useData, useSticky, type Nav, type Col,
+  Back, Bar, Confirm, Modal, barColor, Cupo, Loading, Ovr, RoleOvr, PosTag, Rating, Shirt, Table, Tabs, Toast, country, f0, f1, f2, money, notifyChange, pct, posEs, seasonLabel, useData, useSticky, type Nav, type Col, EV_ICON, posRank,
 } from './kit';
 import type { Kit } from '../core/clubs';
 import { zonePos } from '../core/attributes';
@@ -102,6 +103,7 @@ export function HomeScreen({ nav, playLive }: { nav: Nav; playLive: (fixtureId: 
             <span className="vs">vs</span>
             <span className="tm"><Shirt kit={data.next.away.kit} size={34} /><b>{data.next.away.name}</b></span>
           </div>
+          {data.next.clima && <p className="small climaline">{CLIMA[data.next.clima].icon} <b>{CLIMA[data.next.clima].name}</b>{CLIMA[data.next.clima].what ? `. ${CLIMA[data.next.clima].what}` : ''}</p>}
           {data.next.agg && <p className="small aggline">Ida: {data.next.agg[0]}–{data.next.agg[1]}. Si acaba igualada, prórroga y penaltis.</p>}
           {pv && (
             <div className="preview small">
@@ -260,7 +262,7 @@ export function SquadScreen({ clubId, nav, mine }: { clubId: number; nav: Nav; m
   if (!data) return <Loading error={error} />;
   const base: Col<SquadRow>[] = [
     { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname"><span className="num">{r.shirt ?? ''}</span> {r.made !== null && <Face seed={r.made} nat={r.nat} age={r.age} size={20} />}{r.short}{r.injury > 0 ? ' 🚑' : r.ban > 0 ? ' ⛔' : ''}{r.listed ? ' 💲' : ''}{r.loanFrom ? ' 🔁' : ''}{r.next ? ' 👋' : ''}{r.sdev ? <em className={`sdev ${r.sdev > 0 ? 'good' : 'bad'}`}>{r.sdev > 0 ? `▲${r.sdev}` : `▼${-r.sdev}`}</em> : null}</span> },
-    { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} />, asc: true },
+    { key: 'pos', label: 'Pos', value: (r) => posRank(r.pos), render: (r) => <PosTag p={r.pos} />, asc: true },
     { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
   ];
   const cols: Record<string, Col<SquadRow>[]> = {
@@ -368,7 +370,7 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
           </div>
             {p.yellows === 4 && p.mine && <p className="small warn">Apercibido: con otra amarilla en liga se pierde un partido.</p>}
             {p.noSell && p.mine && <p className="small muted">Intransferible.</p>}
-            {p.styles.length > 0 && <div className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}</div>}
+            {p.styles.length > 0 && <details className="traits"><summary className="styles">{p.styles.map((st) => <span key={st} className={`chip mini ${st.endsWith('+') ? 'plus' : ''}`}>{styleEs(st)}</span>)}<i>Qué hacen</i></summary><ul>{p.styles.map((st) => <li key={st}><b>{styleEs(st)}</b><span>{styleWhat(st)}{st.endsWith('+') ? ' Con «+» se nota casi el doble.' : ''}</span></li>)}</ul></details>}
             {p.learning.some((l) => l.p >= 0.05) && <div className="learn"><small className="muted">Está cogiendo</small>{p.learning.filter((l) => l.p >= 0.05).slice(0, 3).map((l) => <div key={l.k}><span>{styleEs(l.k)}{l.plus ? '+' : ''}</span><Bar v={Math.round(l.p * 100)} cls="" /><em>{Math.round(l.p * 100)} %</em></div>)}</div>}
             {p.mine && (
               <div className="pstate">
@@ -392,7 +394,8 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
           </section>}
           <section>
             <h3>Dónde rinde</h3>
-            <div className="pbest">{posBest.map((z) => <span key={z.pos}><Ovr v={Math.round(z.best)} /><small>{posEs(z.pos)}</small></span>)}</div>
+            <div className="pbest">{posBest.map((z) => <span key={z.pos}><RoleOvr v={z.best} ovr={p.ovr} /><small>{posEs(z.pos)}</small></span>)}</div>
+            {posBest.some((z) => Math.round(z.best) > p.ovr) && <p className="small muted">El + es lo que gana sobre su media en el rol que mejor le va ({posBest.filter((z) => Math.round(z.best) > p.ovr).map((z) => z.role.toLowerCase()).filter((x, i, l) => l.indexOf(x) === i).join(', ')}).</p>}
             {!isGk && <button className="sec" aria-expanded={field} onClick={() => setField(!field)}>{field ? 'Ocultar el campo' : 'Ver todo el campo'}</button>}
             {field && !isGk && <p className="small muted">Su media en cada zona con el mejor rol. Toca una para ver los demás.</p>}
           {field && !isGk && <svg viewBox="0 0 100 132" className="tpitch">
@@ -420,7 +423,7 @@ export function PlayerScreen({ id, nav }: { id: number; nav: Nav }) {
               <div className="lineup">
                 <h4>{POS_NAME[z.pos]}</h4>
                 {z.roles.map((r) => (
-                  <div key={r.key} className="an rolerow"><span>{r.name}<small className="muted">{ROLE[r.key]!.desc}</small></span><b className={attrColor(Math.round(r.v))}>{Math.round(r.v)}</b></div>
+                  <div key={r.key} className="an rolerow"><span>{r.name}<small className="muted">{ROLE[r.key]!.desc}</small></span><b className={attrColor(Math.round(r.v))}>{Math.round(r.v) > p.ovr ? <>{p.ovr} <em className="upn">+{Math.round(r.v) - p.ovr}</em></> : Math.round(r.v)}</b></div>
                 ))}
               </div>
             );
@@ -925,6 +928,7 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
   const st = data.stats;
   const s = st?.st as { goals: number; shots: number; sot: number; xg: number; poss: number; passes: number; passes_ok: number; corners: number; fouls: number; yellow: number; red: number; offsides: number; saves: number; tackles: number; bigChances: number }[] | undefined;
   const goals = (st?.goals ?? []) as { m: string; t: number; p: number; a: number | null }[];
+  const mySide = data.me === data.away.id ? 1 : 0;
   return (
     <div>
       <Back onBack={nav.back} />
@@ -943,7 +947,7 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
       <Tabs value={tab} onChange={setTab} small options={[['stats', 'Estadísticas'], ['players', 'Jugadores'], ['events', 'Relato']]} />
       {tab === 'stats' && s && (
         <section>
-          {([['Posesión', 'poss', '%'], ['xG', 'xg', ''], ['Tiros', 'shots', ''], ['A puerta', 'sot', ''], ['Ocasiones claras', 'bigChances', ''], ['Pases', 'passes', ''], ['Córners', 'corners', ''], ['Faltas', 'fouls', ''], ['Fueras de juego', 'offsides', ''], ['Paradas', 'saves', ''], ['Amarillas', 'yellow', ''], ['Rojas', 'red', '']] as [string, keyof (typeof s)[0], string][]).map(([l, k, u]) => {
+          {([['Posesión', 'poss', '%'], ['Goles merecidos', 'xg', ''], ['Tiros', 'shots', ''], ['A puerta', 'sot', ''], ['Ocasiones claras', 'bigChances', ''], ['Pases', 'passes', ''], ['Córners', 'corners', ''], ['Faltas', 'fouls', ''], ['Fueras de juego', 'offsides', ''], ['Paradas', 'saves', ''], ['Amarillas', 'yellow', ''], ['Rojas', 'red', '']] as [string, keyof (typeof s)[0], string][]).map(([l, k, u]) => {
             const a = Number(s[0]![k]), b = Number(s[1]![k]);
             return (
               <div key={l} className="cmpline">
@@ -953,7 +957,7 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
               </div>
             );
           })}
-          {st?.xg && <XgFlow flow={st.xg} home={barColor(data.home.kit.shirt)} away={barColor(data.away.kit.shirt)} />}
+          {st?.xg && <Momentum flow={st.xg} goals={goals} home={{ name: data.home.short, color: barColor(data.home.kit.shirt) }} away={{ name: data.away.short, color: barColor(data.away.kit.shirt) }} />}
         </section>
       )}
       {tab === 'players' && (
@@ -981,7 +985,7 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
           {st?.ev ? (
             <ul className="feed">
               {(st.ev as { m: string; k: string; tm: number; x: string }[]).filter((e) => e.k !== 'foul').map((e, i) => (
-                <li key={i} className={e.k}><span className="t">{e.m}</span><span>{e.x}</span></li>
+                <li key={i} className={`${e.k} ${e.tm < 0 ? '' : e.tm === mySide ? 'mine' : 'rival'}`}><span className="t">{e.m}</span><span className="ic">{EV_ICON[e.k] ?? '·'}</span><span>{e.x}{e.tm >= 0 && !['tactic', 'sub'].includes(e.k) && <small className="muted"> · {(e.tm ? data.away : data.home).short}</small>}</span></li>
               ))}
             </ul>
           ) : <p className="muted small">El relato completo solo se guarda de tus partidos.</p>}
@@ -991,19 +995,29 @@ export function MatchScreen({ id, nav }: { id: number; nav: Nav }) {
   );
 }
 
-function XgFlow({ flow, home, away }: { flow: [number, number, number][]; home: string; away: string }) {
-  const maxT = Math.max(90, ...flow.map((f) => f[0]));
-  const maxX = Math.max(1, ...flow.map((f) => Math.max(f[1], f[2])));
-  const path = (k: 1 | 2) => flow.map((f, i) => `${i ? 'L' : 'M'}${(f[0] / maxT) * 100},${40 - (f[k] / maxX) * 36}`).join(' ');
+/**
+ * Quién apretaba en cada momento: una barra por cada cinco minutos, hacia arriba el de casa y hacia abajo el de fuera,
+ * según el peligro que creó. Con los goles encima se ve si el resultado siguió al partido.
+ */
+function Momentum({ flow, goals, home, away }: { flow: [number, number, number][]; goals: { m: string; t: number }[]; home: { name: string; color: string }; away: { name: string; color: string } }) {
+  const end = Math.max(90, ...flow.map((f) => f[0])), bars: { a: number; b: number; h: number; w: number }[] = [];
+  let last: [number, number, number] = [0, 0, 0];
+  for (const f of flow) { if (f[0] <= last[0]) continue; bars.push({ a: last[0], b: f[0], h: Math.max(0, f[1] - last[1]), w: Math.max(0, f[2] - last[2]) }); last = f; }
+  if (!bars.length) return null;
+  const top = Math.max(0.35, ...bars.flatMap((b) => [b.h, b.w])), x = (t: number) => (t / end) * 320, y = (v: number) => Math.sqrt(v / top) * 40;
+  const who = (from: number, to: number) => { const s = bars.filter((b) => b.a >= from && b.b <= to), h = s.reduce((q, b) => q + b.h, 0), w = s.reduce((q, b) => q + b.w, 0); return Math.abs(h - w) < 0.3 ? null : h > w ? home.name : away.name; };
+  const p1 = who(0, 45), p2 = who(45, end);
   return (
-    <div>
-      <h4>Evolución del xG</h4>
-      <svg viewBox="0 0 100 42" className="xgflow">
-        <rect x="0" y="0" width="100" height="42" fill="var(--card2)" />
-        <line x1="50" y1="0" x2="50" y2="42" stroke="var(--line)" strokeWidth="0.3" />
-        <path d={path(1)} fill="none" stroke={home} strokeWidth="1.2" />
-        <path d={path(2)} fill="none" stroke={away} strokeWidth="1.2" strokeDasharray="2 1" />
+    <div className="mom">
+      <h4>Quién apretaba en cada momento</h4>
+      <svg viewBox="0 0 320 108" role="img" aria-label={`Peligro de ${home.name} y ${away.name} cada cinco minutos`}>
+        <line x1={x(45)} x2={x(45)} y1="6" y2="102" stroke="var(--line-strong)" strokeDasharray="3 3" />
+        {bars.map((b) => <g key={b.a}><rect x={x(b.a) + 1.5} width={Math.max(2, x(b.b) - x(b.a) - 3)} y={54 - y(b.h)} height={y(b.h)} rx="2" fill={home.color} /><rect x={x(b.a) + 1.5} width={Math.max(2, x(b.b) - x(b.a) - 3)} y={54} height={y(b.w)} rx="2" fill={away.color} /></g>)}
+        <line x1="0" x2="320" y1="54" y2="54" stroke="var(--muted)" strokeWidth="1" />
+        {goals.map((g, i) => <text key={i} x={x(Math.min(end - 2, parseInt(g.m, 10) || 0))} y={g.t ? 105 : 12} textAnchor="middle" fontSize="12">⚽</text>)}
       </svg>
+      <div className="momk small"><span><i style={{ background: home.color }} />{home.name} arriba</span><span><i style={{ background: away.color }} />{away.name} abajo</span></div>
+      <p className="small muted">{p1 === p2 ? (p1 ? `${p1} creó más peligro en las dos partes.` : 'Partido igualado de principio a fin.') : `Primera parte: ${p1 ? `mejor ${p1}` : 'igualada'}. Segunda: ${p2 ? `mejor ${p2}` : 'igualada'}.`} «Goles merecidos» son los que se suelen marcar con las ocasiones que tuvo cada uno.</p>
     </div>
   );
 }
@@ -1062,7 +1076,7 @@ function CalendarView({ clubId, nav }: { clubId: number; nav: Nav }) {
 /* ================= Mercado ================= */
 type SP = ReturnType<typeof import('../core/queries').searchPlayers>[number];
 export function MarketScreen({ nav }: { nav: Nav }) {
-  const [tab, setTab] = useSticky<'rec' | 'search' | 'watch' | 'loans' | 'offers' | 'moves'>('mkTab', 'rec');
+  const [tab, setTab] = useSticky<'rec' | 'want' | 'search' | 'watch' | 'loans' | 'offers' | 'moves'>('mkTab', 'rec');
   const { data: cash } = useData<ReturnType<typeof import('../core/queries').moneyOf>>('money', {}, []);
   return (
     <div>
@@ -1073,8 +1087,9 @@ export function MarketScreen({ nav }: { nav: Nav }) {
           {!cash.window && <p className="small muted">Mercado cerrado: abre en verano y en enero. Mientras, puedes seguir a jugadores, renovar y, desde enero, firmar a quien acabe contrato.</p>}
         </div>
       )}
-      <Tabs value={tab} onChange={setTab} options={[['rec', 'Recomendados'], ['search', 'Buscar'], ['watch', 'Seguimiento'], ['loans', 'Cesiones'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
+      <Tabs value={tab} onChange={setTab} options={[['rec', 'Recomendados'], ['want', 'Interesados'], ['search', 'Buscar'], ['watch', 'Seguimiento'], ['loans', 'Cesiones'], ['offers', 'Ofertas'], ['moves', 'Fichajes']]} />
       {tab === 'rec' && <Recommended nav={nav} />}
+      {tab === 'want' && <Interested nav={nav} />}
       {tab === 'search' && <Search nav={nav} />}
       {tab === 'watch' && <WatchView nav={nav} />}
       {tab === 'loans' && <LoansView nav={nav} />}
@@ -1086,6 +1101,33 @@ export function MarketScreen({ nav }: { nav: Nav }) {
 
 const SEARCH_POS: Pos[] = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
 type Rec = ReturnType<typeof import('../core/queries').recommended>;
+/** Los que han hecho saber que les gustaría venir, y por qué. */
+type Want = ReturnType<typeof import('../core/queries').interested>;
+function Interested({ nav }: { nav: Nav }) {
+  const { data, error } = useData<Want>('interested', {}, []);
+  const [line, setLine] = useSticky<string>('mkWant', '');
+  if (!data) return <Loading error={error} />;
+  const L: [string, string, string[]][] = [['p', 'Porteros', ['GK']], ['d', 'Defensas', ['CB', 'LB', 'RB', 'LWB', 'RWB']], ['m', 'Medios', ['CDM', 'CM', 'CAM', 'LM', 'RM']], ['a', 'Ataque', ['LW', 'RW', 'CF', 'ST']]];
+  const list = data.list.filter((x) => !line || L.find((q) => q[0] === line)![2].includes(x.pos));
+  return (
+    <>
+      <p className="small muted">Sus agentes han llamado: les gustaría jugar aquí. {data.window ? '' : 'Con el mercado cerrado puedes seguirlos y, desde enero, firmar a los que acaban contrato. '}La lista cambia en {data.days} {data.days === 1 ? 'día' : 'días'}.</p>
+      <div className="chips wrap"><button className={`chip ${line ? '' : 'on'}`} onClick={() => setLine('')}>Todos</button>{L.map(([k, l]) => <button key={k} className={`chip ${line === k ? 'on' : ''}`} onClick={() => setLine(line === k ? '' : k)}>{l}</button>)}</div>
+      <section className="recg">
+        {list.length === 0 && <p className="small">Ahora mismo no ha llamado nadie{line ? ' de esa línea' : ''}. Ganar partidos y mejorar el club atrae a más gente.</p>}
+        {list.map((x) => (
+          <button key={x.id} className="recp want" onClick={() => nav.player(x.id)}>
+            <Ovr v={x.ovr} />
+            {x.made !== null && <Face seed={x.made} nat={x.nat} age={x.age} size={32} />}
+            <span className="ri"><b>{x.short}</b><small>{x.positions.slice(0, 2).map(posEs).join('/')} · {x.age} años{x.pot > x.ovr + 1 ? ` · pot. ${x.pot}` : ''}{x.cupo === 'EXT' ? ' · EXT' : ''}</small><small className="why">{x.why}</small></span>
+            <span className="rm"><b className={x.can ? '' : 'low'}>{x.fee ? money(x.fee) : 'Libre'}</b><small>{money(x.wage)}/año</small></span>
+          </button>
+        ))}
+      </section>
+    </>
+  );
+}
+
 function Recommended({ nav }: { nav: Nav }) {
   const [at, setAt] = useSticky<Pos | ''>('mkRec', '');
   const [role, setRole] = useSticky<string>('mkRole', '');
@@ -1161,7 +1203,7 @@ function Search({ nav }: { nav: Nav }) {
       {!data ? <Loading error={error} /> : (
         <Table id="search" rows={data} rowKey={(r) => r.id} onRow={(r) => nav.player(r.id)} page={60} cols={[
           { key: 'n', label: 'Jugador', left: true, value: (r) => r.short, render: (r) => <span className="pname">{r.made !== null && <Face seed={r.made} nat={r.nat} age={r.age} size={20} />}{r.short}{r.listed ? ' 💲' : ''}{r.next ? ' 👋' : ''}</span> },
-          { key: 'pos', label: 'Pos', value: (r) => r.pos, render: (r) => <PosTag p={r.pos} /> },
+          { key: 'pos', label: 'Pos', value: (r) => posRank(r.pos), render: (r) => <PosTag p={r.pos} />, asc: true },
           { key: 'ovr', label: 'Med', value: (r) => r.ovr, render: (r) => <Ovr v={r.ovr} /> },
           ...(role ? [{ key: 'inrole', label: 'En ese rol', value: (r: SP) => r.inRole ?? 0, render: (r: SP) => <Ovr v={r.inRole ?? 0} /> }] : []),
           { key: 'pot', label: 'Pot', value: (r) => r.pot },

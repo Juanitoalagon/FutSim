@@ -4,7 +4,7 @@
  * de Táctica para enseñarlo. Todo se mide respecto al nivel del propio equipo: no premia ser mejor, sino acertar.
  */
 import { type Attrs, type Foot, type Pos } from './attributes';
-import { type Instructions, type ShapeAtt, type ShapeDef, type Tactic, aerialThreat, placeValue, slotPos } from './tactics';
+import { type Instructions, type ShapeAtt, type ShapeDef, type Tactic, aerialThreat, rawPlace, slotPos } from './tactics';
 
 export interface FitPlayer { id: number; positions: Pos[]; attrs: Attrs; foot: Foot; weak_foot: number; height?: number; styles?: string[] }
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
@@ -16,7 +16,7 @@ const hurt = (p: FitPlayer) => p.attrs.dribbling * 0.35 + p.attrs.sprint_speed *
 /** Lo que importa de un equipo, en números. */
 export function profile(t: Pick<Tactic, 'slots' | 'instr'>, squad: FitPlayer[]) {
   const by = new Map(squad.map((p) => [p.id, p]));
-  const on: On[] = t.slots.flatMap((s) => { const p = s.pid !== null ? by.get(s.pid) : undefined; const pos = slotPos(s); return p ? [{ p, row: s.row, col: s.col, pos, v: placeValue(p, pos) }] : []; });
+  const on: On[] = t.slots.flatMap((s) => { const p = s.pid !== null ? by.get(s.pid) : undefined; const pos = slotPos(s); return p ? [{ p, row: s.row, col: s.col, pos, v: rawPlace(p, pos) }] : []; });
   const at = (f: (x: On) => boolean) => on.filter(f);
   const cbs = at((x) => x.row === 1 && x.col >= 1 && x.col <= 3), mids = at((x) => (x.row === 2 || x.row === 3) && x.col >= 1 && x.col <= 3);
   const v = avg(on.map((x) => x.v));
@@ -103,9 +103,9 @@ export function fitOf(I: Instructions, c: Chances): Fit {
   return { att, def, parts };
 }
 /** Lo que gana o pierde cada forma con balón y sin él según quién la hace y contra quién (centrado: 0 es lo normal). */
-export const SHAPE_COST: Record<ShapeAtt | ShapeDef, number> = { base: 0, laterales: 3.6, izquierda: 2.1, derecha: 2.1, salida3: 1.3, pivote: 0.3, cinco: -1.8, extremos: -1.1, dos: -3.6, cerrado: -2.3 };
+export const SHAPE_COST: Record<ShapeAtt | ShapeDef, number> = { base: 0, laterales: 3.6, izquierda: 2.1, derecha: 2.1, salida3: 1.3, pivote: 0.3, dentro: 1, llegada: 1.6, medio5: -1.4, cinco: -1.8, extremos: -1.1, dos: -3.6, cerrado: -2.3 };
 /** Lo que saldría de media contra cualquiera: se quita para que solo cuente que esa forma le vaya a este partido. */
-const USUAL: Record<ShapeAtt | ShapeDef, number> = { base: 0, laterales: -0.8, izquierda: -0.55, derecha: -0.5, salida3: -0.55, pivote: -0.6, cinco: -0.65, extremos: -1, dos: -0.8, cerrado: -0.8 };
+const USUAL: Record<ShapeAtt | ShapeDef, number> = { base: 0, laterales: -0.8, izquierda: -0.55, derecha: -0.5, salida3: -0.55, pivote: -0.6, dentro: -0.6, llegada: -0.6, medio5: -0.6, cinco: -0.65, extremos: -1, dos: -0.8, cerrado: -0.8 };
 export function shapeAttFit(k: ShapeAtt, a: Prof, b: Prof): number {
   const up = (x: number) => (x < 0 ? -3 : (x - a.v + 1) / 5), risk = ((b.pace - b.v) - (a.cbPace - a.v) - 10.8) / 14;
   switch (k) {
@@ -115,6 +115,8 @@ export function shapeAttFit(k: ShapeAtt, a: Prof, b: Prof): number {
     case 'derecha': return m(up(a.fb.R) * 0.9 - up(a.fb.L) * 0.35 - risk * 0.35) - USUAL.derecha;
     case 'salida3': return m((up(a.fb.L) + up(a.fb.R)) * 0.3 + z(b.I.press) * 0.6 - (a.back >= 3 ? 2 : 0)) - USUAL.salida3;
     case 'pivote': return m((a.step - a.v + 3) / 5 + (b.mids - a.mids) * 0.5 - risk * 0.4) - USUAL.pivote;
+    case 'dentro': return m((a.step - a.v + 3) / 6 + (up(a.fb.L) + up(a.fb.R)) * 0.12 + (b.mids - a.mids) * 0.45 - risk * 0.4 - (a.wings ? 0 : 1.5)) - USUAL.dentro;
+    case 'llegada': return m((a.att.C - a.v + 4.5) / 5 - risk * 0.45 + (b.v - a.v < 0 ? 0.3 : -0.2)) - USUAL.llegada;
   }
 }
 export function shapeDefFit(k: ShapeDef, a: Prof, b: Prof): number {
@@ -125,6 +127,7 @@ export function shapeDefFit(k: ShapeDef, a: Prof, b: Prof): number {
     case 'extremos': return m(sides * 0.8 + (a.work - a.v + 8) / 7) - USUAL.extremos - (a.wings ? 0 : 2);
     case 'dos': return m((a.pace - a.v - 6) / 6 - better * 0.5 - middle * 0.4) - USUAL.dos;
     case 'cerrado': return m(better * 0.9 + (a.work - a.v + 8) / 9 + middle * 0.3) - USUAL.cerrado;
+    case 'medio5': return m((b.mids - a.mids) * 0.5 + middle * 0.3 + (a.work - a.v + 8) / 10 + better * 0.2) - USUAL.medio5;
   }
 }
 export const fitFor = (a: Prof, b: Prof): Fit => {

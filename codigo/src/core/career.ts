@@ -12,7 +12,7 @@ import { type Db, getSetting, setSetting } from './schema';
 import type { PlayerRow, Universe } from './season';
 import { parseBook, styleTrain } from './styles';
 import { attrsOf, insertPlayer, windowOpen } from './world';
-import { F7_EVERY, YOUTH_POS, addProspect, fillAcademy, playF7, youngster } from './youth';
+import { F7_EVERY, YOUTH_POS, addProspect, fillAcademy, playF7, weekScouts, youngster } from './youth';
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 const posOf = (p: { positions: string }) => p.positions.split(',')[0] as Pos;
@@ -214,21 +214,26 @@ function weekTraining(db: Db, u: Universe, day: number) {
 const POS_WORD: Partial<Record<Pos, string>> = { CB: 'central', LB: 'lateral izquierdo', RB: 'lateral derecho', LWB: 'carrilero izquierdo', RWB: 'carrilero derecho', CDM: 'mediocentro defensivo', CM: 'mediocentro', CAM: 'mediapunta', LM: 'interior izquierdo', RM: 'interior derecho', LW: 'extremo izquierdo', RW: 'extremo derecho', ST: 'delantero centro' };
 
 /* ============================ instalaciones ============================ */
-export type Facility = 'training' | 'academy' | 'scouting';
+export type Facility = 'training' | 'academy' | 'scouting' | 'shop' | 'food' | 'access';
+export const SPORT: Facility[] = ['training', 'academy', 'scouting'], TRADE: Facility[] = ['shop', 'food', 'access'];
 /** Nivel 0 a 5. Al empezar, según el nivel del club. */
 export function facility(db: Db, k: Facility): number {
   const v = getSetting(db, `fac_${k}`);
   if (v !== null) return Number(v);
   const me = uni(db).user_club_id;
   const lv = me ? db.rows<{ level: number }>('SELECT level FROM club WHERE id = ?', [me])[0]?.level ?? 70 : 70;
-  const n = clamp(Math.round((lv - 62) / 5), 0, 4);
+  // las de vender empiezan más abajo: es lo que queda por hacer
+  const n = TRADE.includes(k) ? clamp(Math.round((lv - 68) / 8), 0, 2) : clamp(Math.round((lv - 62) / 5), 0, 4);
   setSetting(db, `fac_${k}`, String(n));
   return n;
 }
 export const FACILITY: Record<Facility, { name: string; desc: string }> = {
   training: { name: 'Ciudad deportiva', desc: 'Los planes individuales avanzan más deprisa.' },
   academy: { name: 'Cantera', desc: 'Salen mejores juveniles y crecen más rápido.' },
-  scouting: { name: 'Ojeadores', desc: 'Llegan más juveniles y se sabe antes hasta dónde pueden llegar.' },
+  scouting: { name: 'Ojeadores', desc: 'Llegan más juveniles, se sabe antes hasta dónde pueden llegar y se puede mandar a más de uno de viaje.' },
+  shop: { name: 'Tienda oficial', desc: 'Camisetas y recuerdos: dinero cada mes, más si vais bien.' },
+  food: { name: 'Bares y restaurante', desc: 'Cada aficionado que viene se deja algo más en cada partido.' },
+  access: { name: 'Accesos y aparcamiento', desc: 'Más fácil llegar: viene más gente a cada partido.' },
 };
 
 /* ============================ cantera ============================ */
@@ -399,6 +404,7 @@ export function weekly(db: Db, u: Universe, day: number) {
   ensureAcademy(db);
   weekTraining(db, u, day);
   weekAcademy(db, u, day);
+  weekScouts(db, u, day);
   if (Math.floor(day / 7) % F7_EVERY === 3 && day > 28 && day <= 315) playF7(db, day);
   weekDressing(db, u, day);
   checkPromises(db, u, day);

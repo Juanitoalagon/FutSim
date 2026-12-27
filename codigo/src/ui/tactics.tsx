@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../db/client';
 import { zonePos } from '../core/attributes';
 import {
-  DEFAULT_INSTR, FORMATION_NAMES, type Instructions, type SquadPlayer, type Tactic, bestRole, changeFormation, guessFormation, pickBench, pickLineup, roleRating, rolesFor, slotPos, styleText,
+  DEFAULT_INSTR, FORMATION_NAMES, FORMATION_WHY, type Instructions, type SquadPlayer, type Tactic, bestRole, changeFormation, guessFormation, pickBench, pickLineup, rateIn, rolesFor, slotPos, styleText,
   PLANS, type PlanKey, TAKERS, TAKER_NAME, takerRating,
 } from '../core/tactics';
 import { Loading, Toast, Tabs, notifyChange, posEs, useData, Ovr } from './kit';
@@ -26,6 +26,7 @@ interface Screen {
   kit: Kit;
   extLimit: number | null;
   rival: RivalView | null;
+  presets: { name: string; tactic: Tactic }[];
 }
 
 export function TacticsScreen({ openPlayer }: { openPlayer: (id: number) => void }) {
@@ -40,6 +41,8 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   const [tab, setTab] = useState<'once' | 'ataque' | 'defensa' | 'balon'>('once');
   const [msg, setMsg] = useState<string | null>(null);
   const [plan, setPlan] = useState(false);
+  const [saved, setSaved] = useState(initial.presets ?? []);
+  const [naming, setNaming] = useState<string | null>(null);
   const players = initial.players;
   const byId = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
   const first = useRef(true);
@@ -66,7 +69,7 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   const maxExt = initial.extLimit;
   const ext = t.slots.filter((s) => s.pid && cupoOf(byId.get(s.pid)?.nationality ?? 'ES') === 'EXT').length;
 
-  const ratingIn = (p: TPlayer, i: number) => roleRating(p.attrs, p.positions, slotPos(t.slots[i]!), t.slots[i]!.role, p.foot, p.weak_foot);
+  const ratingIn = (p: TPlayer, i: number) => rateIn(p, slotPos(t.slots[i]!), t.slots[i]!.role);
   const teamRating = Math.round(t.slots.reduce((s, sl, i) => s + (sl.pid && byId.get(sl.pid) ? ratingIn(byId.get(sl.pid)!, i) : 40), 0) / 11);
 
   const setFormation = (f: string) => {
@@ -107,6 +110,21 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   };
   const setInstr = (o: Partial<Instructions>) => setT({ ...t, instr: { ...t.instr, ...o } });
 
+  /** Pone una guardada: su dibujo, su once y sus órdenes. Los que ya no están o no pueden jugar se cubren. */
+  const load = (x: { name: string; tactic: Tactic }) => {
+    const ok = (id: number | null) => (id !== null && byId.get(id)?.available ? id : null);
+    const slots = pickLineup(x.tactic.slots.map((s) => ({ ...s, pid: ok(s.pid) })), players.filter((p) => p.available), true);
+    const inn = new Set(slots.map((s) => s.pid)), bench = x.tactic.bench.filter((b) => ok(b) !== null && !inn.has(b));
+    const missing = x.tactic.slots.filter((s) => s.pid !== null && !ok(s.pid)).length;
+    setT({ ...x.tactic, slots, bench: bench.length >= 7 ? bench : pickBench(slots, players), captain: inn.has(x.tactic.captain) ? x.tactic.captain : t.captain, memo: t.memo });
+    setSel(null);
+    setMsg(`«${x.name}» puesta${missing ? `: ${missing === 1 ? 'uno no podía jugar y entra otro' : `${missing} no podían jugar y entran otros`}` : ''}.`);
+  };
+  const store = async (name: string) => {
+    const r = await call<{ ok: boolean; msg: string; list: typeof saved }>('savePreset', { name, tactic: t });
+    setSaved(r.list); setMsg(r.msg); setNaming(null);
+  };
+
   const planNow = (Object.keys(PLANS) as Exclude<PlanKey, 'mio'>[]).find((k) => Object.entries(PLANS[k].instr).every(([a, b]) => (t.instr[a as keyof Instructions] ?? 'base') === b)) ?? null;
   const bp = useMemo(() => new Map<number, BP>(players.map((p) => [p.id, { ...p, tag: p.injury > 0 ? '🚑' : p.ban > 0 ? '⛔' : undefined }])), [players]);
   const rest = players.filter((p) => !used.has(p.id) && !t.bench.includes(p.id)).sort((x, y) => Number(y.available) - Number(x.available) || y.ovr - x.ovr).map((p) => p.id);
@@ -123,13 +141,19 @@ function Board({ initial, openPlayer }: { initial: Screen; openPlayer: (id: numb
   return (
     <div className="tactic">
       <div className="tbar">
-        <div className="fchips">
+        <div className="fchips" ref={(e) => { const on = e?.querySelector<HTMLElement>('.on'); if (e && on && !e.dataset.f) { e.dataset.f = '1'; e.scrollLeft = on.offsetLeft - e.clientWidth / 2 + on.offsetWidth / 2; } }}>
           {(FORMATION_NAMES.includes(t.formation) ? FORMATION_NAMES : [t.formation, ...FORMATION_NAMES]).map((f) => (
             <button key={f} className={f === t.formation ? 'on' : ''} onClick={() => f !== t.formation && setFormation(f)}>{f}</button>
           ))}
         </div>
+        {FORMATION_WHY[t.formation] && <p className="small muted fwhy">{FORMATION_WHY[t.formation]}</p>}
       </div>
-      <button className="planbtn" onClick={() => setPlan(true)}>Plan del entrenador<small>Lo ajusta todo contra tu próximo rival</small></button>
+      <div className="presets">
+        {saved.map((x) => <span key={x.name}><button onClick={() => load(x)}><b>{x.name}</b><small>{x.tactic.formation}</small></button><button className="px" aria-label={`Borrar ${x.name}`} onClick={async () => setSaved(await call<typeof saved>('dropPreset', { name: x.name }))}>✕</button></span>)}
+        {naming === null ? <button className="add" onClick={() => setNaming('')}>＋ Guardar esta táctica</button>
+          : <form onSubmit={(e) => { e.preventDefault(); void store(naming); }}><input type="text" autoFocus maxLength={18} placeholder={`Nombre (${t.formation})`} aria-label="Nombre de la táctica" value={naming} onChange={(e) => setNaming(e.target.value)} /><button type="submit">Guardar</button><button type="button" className="px" aria-label="Cancelar" onClick={() => setNaming(null)}>✕</button></form>}
+      </div>
+      <button className="planbtn" onClick={() => setPlan(true)}>Plan del entrenador<small>Dos opciones contra tu próximo rival</small></button>
       {plan && <CoachPlan onClose={() => setPlan(false)} onApply={(n) => { setT({ ...n, memo: t.memo }); setSel(null); setMsg('Plan aplicado. Retoca lo que quieras.'); }} />}
       {(tab === 'ataque' || tab === 'defensa') && <><h3>Planes rápidos</h3><PlanChips now={planNow} onPick={(k) => { if (k !== 'mio') { setInstr(PLANS[k].instr); setMsg(`${PLANS[k].name}: ${PLANS[k].what}`); } }} /></>}
       <Tabs value={tab} onChange={setTab} small options={[['once', 'Once'], ['ataque', 'Ataque'], ['defensa', 'Defensa'], ['balon', 'Balón parado']]} />

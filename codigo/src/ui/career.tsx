@@ -5,8 +5,9 @@ import { EFFORT, FACILITY, FOCUS, type FocusKey, TRAIN } from '../core/career';
 import type { Kit, Pattern } from '../core/clubs';
 import { type NewClub, SQUADS, checkClub } from '../core/myclub';
 import { Face } from './face';
-import { FORMATION_NAMES, styleText } from '../core/tactics';
-import { Bar, type Col, Loading, Table, Modal, Ovr, PosTag, Rating, Shirt, Tabs, Toast, f0, f2, money, notifyChange, posEs, seasonLabel, useData, useSticky, type Nav } from './kit';
+import { FORMATION_NAMES, rolesFor, styleText } from '../core/tactics';
+import type { Pos } from '../core/attributes';
+import { Bar, type Col, Loading, Table, Modal, Ovr, PosTag, Rating, Shirt, Tabs, Toast, f0, f2, money, notifyChange, posEs, seasonLabel, useData, useSticky, type Nav, posRank } from './kit';
 
 type Res = { ok: boolean; msg: string };
 /** Ejecuta una operación, enseña lo que contesta y refresca las pantallas. */
@@ -24,7 +25,7 @@ function useAct() {
   };
   return { act, toast: <Toast text={msg?.t} ok={msg?.ok} /> };
 }
-const Dots = ({ n, of = 5 }: { n: number; of?: number }) => <span className="dots" aria-label={`${n} de ${of}`}>{Array.from({ length: of }, (_, i) => <i key={i} className={i < n ? 'on' : ''} />)}</span>;
+export const Dots = ({ n, of = 5 }: { n: number; of?: number }) => <span className="dots" aria-label={`${n} de ${of}`}>{Array.from({ length: of }, (_, i) => <i key={i} className={i < n ? 'on' : ''} />)}</span>;
 export const loadCls = (v: number) => (v >= 65 ? 'bad' : v >= 45 ? 'warn' : v >= 28 ? 'mid' : 'good');
 export function LoadTag({ v }: { v: number }) {
   return <span className={`ltag ${loadCls(v)}`}>{v >= 65 ? 'Fundido' : v >= 45 ? 'Cargado' : v >= 28 ? 'Algo cargado' : 'Fresco'}</span>;
@@ -33,16 +34,15 @@ export function LoadTag({ v }: { v: number }) {
 /* ================= Cantera ================= */
 type Ac = ReturnType<typeof import('../core/queries').academy>;
 type Kid = Ac['list'][number];
-const POSO: Record<string, number> = { GK: 0, LB: 1, LWB: 1, CB: 2, RB: 3, RWB: 3, CDM: 4, CM: 5, LM: 6, RM: 6, CAM: 7, LW: 8, RW: 9, CF: 10, ST: 11 };
 export function AcademyScreen({ nav }: { nav: Nav }) {
   const { data, error } = useData<Ac>('academy', {}, []);
   const { act, toast } = useAct();
-  const [tab, setTab] = useSticky<'kids' | 'f7' | 'buy'>('acTab', 'kids');
+  const [tab, setTab] = useSticky<'kids' | 'f7' | 'scout' | 'buy'>('acTab', 'kids');
   const [view, setView] = useSticky<'gen' | 'stats'>('acView', 'gen');
   const [sel, setSel] = useState<Kid | null>(null);
   if (!data) return <Loading error={error} />;
   const cols: Col<Kid>[] = view === 'gen' ? [
-    { key: 'pos', label: 'Pos', value: (r) => POSO[r.pos] ?? 9, render: (r) => <PosTag p={r.pos} /> },
+    { key: 'pos', label: 'Pos', value: (r) => posRank(r.pos), render: (r) => <PosTag p={r.pos} />, asc: true },
     { key: 'ovr', label: 'Med', value: (r) => r.ovr + r.prog / 100, render: (r) => <Ovr v={r.ovr} /> },
     { key: 'pot', label: 'Pot', value: (r) => (r.lo + r.hi) / 2, render: (r) => `${r.lo}–${r.hi}` },
     { key: 'age', label: 'Edad', value: (r) => r.age, render: (r) => <>{r.age}{r.last ? '⏳' : ''}</> },
@@ -53,14 +53,14 @@ export function AcademyScreen({ nav }: { nav: Nav }) {
     { key: 'r', label: 'Nota', value: (r) => r.f7?.r ?? 0, render: (r) => (r.f7 ? <Rating v={r.f7.r} /> : '–') },
     { key: 'h', label: 'Alt', value: (r) => r.height },
   ] : [
-    { key: 'pos', label: 'Pos', value: (r) => POSO[r.pos] ?? 9, render: (r) => <PosTag p={r.pos} /> },
+    { key: 'pos', label: 'Pos', value: (r) => posRank(r.pos), render: (r) => <PosTag p={r.pos} />, asc: true },
     { key: 'ovr', label: 'Med', value: (r) => r.ovr + r.prog / 100, render: (r) => <Ovr v={r.ovr} /> },
     ...(['pac', 'sho', 'pas', 'dri', 'def', 'phy'] as const).map((k) => ({ key: k, label: { pac: 'RIT', sho: 'TIR', pas: 'PAS', dri: 'REG', def: 'DEF', phy: 'FÍS' }[k], value: (r: Kid) => (r.pos === 'GK' ? 0 : r.card[k]), render: (r: Kid) => (r.pos === 'GK' ? '–' : r.card[k]) })),
   ];
   return (
     <div>
       <div className="facrow"><span>Cantera <Dots n={data.level} /></span><span>Ojeadores <Dots n={data.scouting} /></span><span>{data.list.length}/{data.max}</span></div>
-      <Tabs value={tab} onChange={setTab} small options={[['kids', 'Juveniles'], ['f7', 'Fútbol 7'], ['buy', 'Fichar']]} />
+      <Tabs value={tab} onChange={setTab} small options={[['kids', 'Juveniles'], ['f7', 'Fútbol 7'], ['scout', 'Ojeadores'], ['buy', 'Fichar']]} />
       {tab === 'kids' && (
         <>
           <Tabs value={view} onChange={setView} small options={[['gen', 'General'], ['stats', 'Atributos']]} />
@@ -69,6 +69,7 @@ export function AcademyScreen({ nav }: { nav: Nav }) {
         </>
       )}
       {tab === 'f7' && <F7View data={data} act={act} />}
+      {tab === 'scout' && <Scouting act={act} full={data.list.length >= data.max} />}
       {tab === 'buy' && <YouthMarket act={act} full={data.list.length >= data.max} />}
       {sel && (
         <Modal title={sel.name} onClose={() => setSel(null)}>
@@ -104,7 +105,7 @@ function F7View({ data, act }: { data: Ac; act: Act }) {
         <p className="small muted">Uno cada cinco semanas, contra otras canteras: grupo, semifinal y final. Van diez; quien juega mejora y quien destaca, más.{data.won ? ` Habéis ganado ${data.won}.` : ''}</p>
         {edit ? (
           <>
-            <div className="chips wrap">{[...data.list].sort((a, b) => (POSO[a.pos] ?? 9) - (POSO[b.pos] ?? 9)).map((p) => <button key={p.id} className={`chip ${ids.includes(p.id) ? 'on' : ''}`} onClick={() => setEdit(ids.includes(p.id) ? ids.filter((x) => x !== p.id) : ids.length < 10 ? [...ids, p.id] : ids)}>{posEs(p.pos)} {p.short} {p.ovr}</button>)}</div>
+            <div className="chips wrap">{[...data.list].sort((a, b) => (posRank(a.pos)) - (posRank(b.pos))).map((p) => <button key={p.id} className={`chip ${ids.includes(p.id) ? 'on' : ''}`} onClick={() => setEdit(ids.includes(p.id) ? ids.filter((x) => x !== p.id) : ids.length < 10 ? [...ids, p.id] : ids)}>{posEs(p.pos)} {p.short} {p.ovr}</button>)}</div>
             <p className="small muted">{ids.length} de 10.{ids.some((x) => data.list.find((p) => p.id === x)?.pos === 'GK') ? '' : ' Te falta un portero.'}</p>
             <div className="row"><button className="grow" onClick={async () => { await act('setF7Call', { ids }, 'Convocatoria guardada.'); setEdit(null); }}>Guardar</button><button className="sec" onClick={async () => { await act('setF7Call', { ids: null }, 'La hace tu entrenador.'); setEdit(null); }}>Automática</button></div>
           </>
@@ -132,6 +133,64 @@ function F7View({ data, act }: { data: Ac; act: Act }) {
   );
 }
 type Yt = ReturnType<typeof import('../core/queries').youthTargets>;
+const YPOS = ['GK', 'LB', 'CB', 'RB', 'CDM', 'CM', 'CAM', 'LW', 'RW', 'ST'] as const;
+type Kid2 = Yt['list'][number];
+function YouthRow({ p, on }: { p: Kid2; on: () => void }) {
+  return (
+    <button className="prow" onClick={on}>
+      <Face seed={p.face} nat={p.nat} age={p.age} size={34} /><PosTag p={p.pos} />
+      <span className="ri"><b>{p.short}</b><small>{p.age} años · {p.height} cm · {p.from}</small></span>
+      <span className="potr"><small>Pot. {p.lo}–{p.hi}</small><b>{money(p.fee)}</b></span><Ovr v={p.ovr} />
+    </button>
+  );
+}
+function YouthDeal({ ask, budget, full, act, onClose }: { ask: Kid2; budget: number; full: boolean; act: Act; onClose: () => void }) {
+  return (
+    <Modal title={`Fichar a ${ask.name}`} onClose={onClose}>
+      <p>{posEs(ask.pos)} de {ask.age} años, {ask.foot === 'I' ? 'zurdo' : 'diestro'}, media {ask.ovr}. Creen que puede llegar a {ask.lo}–{ask.hi}.</p>
+      <p className="small muted">Cuesta {money(ask.fee)}. En caja tienes {money(budget)}.{full ? ' La cantera está llena: sube o deja marchar a alguno antes.' : ''}</p>
+      <button disabled={full || ask.fee > budget} onClick={async () => { await act('signYouth', { name: ask.name }); onClose(); }}>Fichar por {money(ask.fee)}</button>
+      <button className="sec" onClick={onClose}>Cancelar</button>
+    </Modal>
+  );
+}
+type Sc = ReturnType<typeof import('../core/queries').scouts>;
+/** Mandar a un ojeador a una región, a por un puesto o un tipo de jugador, y leer lo que trae. */
+function Scouting({ act, full }: { act: Act; full: boolean }) {
+  const { data, error } = useData<Sc>('scouts', {}, []);
+  const [reg, setReg] = useState<string | null>(null), [pos, setPos] = useState(''), [role, setRole] = useState(''), [ask, setAsk] = useState<Kid2 | null>(null);
+  if (!data) return <Loading error={error} />;
+  const r = data.regions.find((x) => x.k === reg), free = data.max - data.out.length, roles = pos ? rolesFor(pos as Pos) : [];
+  const want = (t: { pos: string; role: string }) => (t.pos ? `${posEs(t.pos)}${t.role ? ` · ${rolesFor(t.pos as Pos).find((x) => x.key === t.role)?.name ?? ''}` : ''}` : 'Cualquier puesto');
+  return (
+    <>
+      <section>
+        <h3>{free > 0 ? `Puedes mandar a ${free === 1 ? 'un ojeador' : `${free} ojeadores`}` : 'Todos están de viaje'}</h3>
+        {data.out.map((t) => <div key={t.id} className="trip"><span className="ri"><b>✈️ {t.name}</b><small>{want(t)} · vuelve en {t.days} {t.days === 1 ? 'día' : 'días'}</small></span><i><u style={{ width: `${Math.round(t.p * 100)}%` }} /></i></div>)}
+        {free > 0 && (
+          <>
+            <h4>Dónde</h4>
+            <div className="regions">{data.regions.map((x) => <button key={x.k} className={reg === x.k ? 'on' : ''} onClick={() => setReg(reg === x.k ? null : x.k)}><b>{x.name}</b><small>{x.weeks} semanas · {money(x.cost)}</small></button>)}</div>
+            {r && <p className="small muted">{r.what}</p>}
+            <h4>A por quién</h4>
+            <div className="chips wrap"><button className={`chip ${pos ? '' : 'on'}`} onClick={() => { setPos(''); setRole(''); }}>Lo mejor que haya</button>{YPOS.map((p) => <button key={p} className={`chip ${pos === p ? 'on' : ''}`} onClick={() => { setPos(pos === p ? '' : p); setRole(''); }}>{posEs(p)}</button>)}</div>
+            {roles.length > 1 && <div className="chips wrap rolechips"><button className={`chip ${role ? '' : 'on'}`} onClick={() => setRole('')}>Cualquier estilo</button>{roles.map((x) => <button key={x.key} className={`chip ${role === x.key ? 'on' : ''}`} onClick={() => setRole(role === x.key ? '' : x.key)}>{x.name}</button>)}</div>}
+            <button disabled={!r || r.cost > data.budget} onClick={async () => { await act('sendScout', { region: reg, pos, role }); setReg(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>{r ? `Mandarlo a ${r.name} · ${money(r.cost)}` : 'Elige una región'}</button>
+            {data.max < 3 && <p className="small muted">Con mejores «Ojeadores» (Club › estadio) puedes mandar a más de uno y afinan más el potencial.</p>}
+          </>
+        )}
+      </section>
+      {data.done.map((t) => (
+        <section key={t.id}>
+          <h3>Informe: {t.name}</h3>
+          <p className="small muted">{want(t)}. Vale {t.left} días más: luego se los llevan otros.</p>
+          <div className="lineup">{t.list.map((p) => <YouthRow key={p.name} p={p} on={() => setAsk(p)} />)}</div>
+        </section>
+      ))}
+      {ask && <YouthDeal ask={ask} budget={data.budget} full={full} act={act} onClose={() => setAsk(null)} />}
+    </>
+  );
+}
 function YouthMarket({ act, full }: { act: Act; full: boolean }) {
   const [pos, setPos] = useSticky<string>('ytPos', '');
   const { data, error } = useData<Yt>('youthTargets', { pos }, [pos]);
@@ -144,23 +203,10 @@ function YouthMarket({ act, full }: { act: Act; full: boolean }) {
         <>
           {full && <p className="small warn">La cantera está llena: sube o deja marchar a alguno.</p>}
           {data.list.length === 0 && <p className="muted small">Ya has fichado a todos los de este mes.</p>}
-          <div className="lineup">{data.list.map((p) => (
-            <button key={p.name} className="prow" onClick={() => setAsk(p)}>
-              <Face seed={p.face} nat={p.nat} age={p.age} size={34} /><PosTag p={p.pos} />
-              <span className="ri"><b>{p.short}</b><small>{p.age} años · {p.height} cm · {p.from}</small></span>
-              <span className="potr"><small>Pot. {p.lo}–{p.hi}</small><b>{money(p.fee)}</b></span><Ovr v={p.ovr} />
-            </button>
-          ))}</div>
+          <div className="lineup">{data.list.map((p) => <YouthRow key={p.name} p={p} on={() => setAsk(p)} />)}</div>
         </>
       )}
-      {ask && data && (
-        <Modal title={`Fichar a ${ask.name}`} onClose={() => setAsk(null)}>
-          <p>{posEs(ask.pos)} de {ask.age} años, {ask.foot === 'I' ? 'zurdo' : 'diestro'}, media {ask.ovr}. Creen que puede llegar a {ask.lo}–{ask.hi}.</p>
-          <p className="small muted">Cuesta {money(ask.fee)}. En caja tienes {money(data.budget)}.</p>
-          <button disabled={full || ask.fee > data.budget} onClick={async () => { await act('signYouth', { name: ask.name }); setAsk(null); }}>Fichar por {money(ask.fee)}</button>
-          <button className="sec" onClick={() => setAsk(null)}>Cancelar</button>
-        </Modal>
-      )}
+      {ask && data && <YouthDeal ask={ask} budget={data.budget} full={full} act={act} onClose={() => setAsk(null)} />}
     </section>
   );
 }
@@ -254,15 +300,6 @@ export function FinanceScreen() {
         {data.demand > data.capacity ? <p className="small warn">Se queda gente fuera: puedes subir el precio o ampliar.</p> : data.demand < data.capacity * 0.7 ? <p className="small muted">Sobran asientos. Ganar partidos, mejorar el equipo o bajar el precio trae más gente.</p> : null}
         {data.works ? <p className="small">🏗 Obras en marcha: {f0(data.works.cap)} asientos más en {data.works.days} días.</p> : <button className="sec" onClick={() => setAsk({ t: `¿Ampliar el estadio con ${f0(data.stadium.seats)} asientos? Tarda unos cuatro meses.`, cost: data.stadium.cost, op: 'expandStadium', args: {} })}>Ampliar {f0(data.stadium.seats)} asientos · {money(data.stadium.cost)}</button>}
       </section>
-      <section>
-        <h3>Instalaciones</h3>
-        {data.facilities.map((x) => (
-          <div key={x.k} className="facline">
-            <span><b>{FACILITY[x.k].name}</b> <Dots n={x.level} /><small className="muted">{FACILITY[x.k].desc}</small></span>
-            {x.cost === null ? <span className="small good">Al máximo</span> : <button className="sec small-btn" onClick={() => setAsk({ t: `¿Mejorar «${FACILITY[x.k].name}» al nivel ${x.level + 1}?`, cost: x.cost!, op: 'upgradeFacility', args: { k: x.k } })}>{money(x.cost)}</button>}
-          </div>
-        ))}
-      </section>
       {ask && (
         <Modal title="Inversión" onClose={() => setAsk(null)}>
           <p>{ask.t}</p>
@@ -344,19 +381,27 @@ export function CoachPlan({ onClose, onApply }: { onClose: () => void; onApply?:
   const [p, setP] = useState<Pl | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [b, setB] = useState(false);
   useEffect(() => { call<Pl | null>('coachPlan', {}).then((r) => (r ? setP(r) : setErr('No tienes partidos pendientes.'))).catch((e: Error) => setErr(e.message)); }, []);
+  const now = p ? (b && p.alt ? p.alt : p) : null;
   return (
     <Modal title={p ? `Plan contra ${p.rival}` : 'Estudiando al rival…'} onClose={onClose}>
       {err && <p className="bad small">{err}</p>}
       {!p && !err && <p className="muted">Tu entrenador está viendo sus partidos.</p>}
-      {p && (
+      {p && now && (
         <>
           <p className="small muted">{p.coach.name} · táctica {p.coach.tactics}{p.missed > 0 ? `. ${p.coach.tactics >= 80 ? 'Conoce bien a este rival.' : p.coach.tactics >= 65 ? 'Quizá se le escape algún detalle.' : 'Uno mejor vería más cosas.'}` : '. No se le ha escapado nada.'}</p>
-          <ul className="plan">{p.notes.length ? p.notes.map((n) => <li key={n.t}><b>{n.t}</b><span>{n.why}</span></li>) : <li><b>Jugar a lo nuestro</b><span>No ve nada especial que cambiar contra este rival.</span></li>}</ul>
-          <p className="small">{styleText(p.tactic.instr, p.tactic.formation)}</p>
+          {p.alt && (
+            <div className="opts2" role="group" aria-label="Opciones del entrenador">
+              <button className={b ? '' : 'on'} onClick={() => setB(false)}><small>Su preferida</small><b>{p.tactic.formation}</b></button>
+              <button className={b ? 'on' : ''} onClick={() => setB(true)}><small>{p.alt.name}</small><b>{p.alt.tactic.formation}</b></button>
+            </div>
+          )}
+          <ul className="plan">{now.notes.length ? now.notes.map((n) => <li key={n.t}><b>{n.t}</b><span>{n.why}</span></li>) : <li><b>Jugar a lo nuestro</b><span>No ve nada especial que cambiar contra este rival.</span></li>}</ul>
+          <p className="small">{styleText(now.tactic.instr, now.tactic.formation)}</p>
           <button disabled={busy} onClick={async () => {
             setBusy(true);
-            if (onApply) onApply(p.tactic); else { await call('saveTactic', { tactic: p.tactic }); notifyChange(); }
+            if (onApply) onApply(now.tactic); else { await call('saveTactic', { tactic: now.tactic }); notifyChange(); }
             onClose();
           }}>Aplicar plan y once</button>
           <button className="sec" onClick={onClose}>Dejarlo como está</button>

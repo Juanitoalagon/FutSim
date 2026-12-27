@@ -3,7 +3,7 @@
  * mantenimiento, y en qué se puede invertir (estadio, ciudad deportiva, cantera y ojeadores).
  * Lo que queda es el dinero para fichar.
  */
-import { type Facility, facility } from './career';
+import { type Facility, SPORT, TRADE, facility } from './career';
 import { addNews } from './news';
 import { type Db, getSetting, setSetting } from './schema';
 import type { FixtureRow, Universe } from './season';
@@ -58,7 +58,7 @@ export const setTicketAuto = (db: Db, v: boolean) => setSetting(db, 'ticket_auto
 /** Gente que querría ir a un partido normal, con ese precio (1 = el normal). */
 export function demand(db: Db, t = ticketAuto(db) ? 1 : ticketMul(db)): number {
   const c = club(db, uni(db).user_club_id!), f = fans(db);
-  return f.cap * 0.92 * Math.exp((c.level - f.level) * 0.06) * clamp(1.5 - t * 0.5, 0.3, 1.3);
+  return f.cap * 0.92 * Math.exp((c.level - f.level) * 0.06) * clamp(1.5 - t * 0.5, 0.3, 1.3) * (1 + facility(db, 'access') * 0.035);
 }
 /** Lo que atrae un partido: cómo vas, quién viene y qué se juega. */
 function pullOf(db: Db, f: Pick<FixtureRow, 'id' | 'away_id' | 'comp_id'>): number {
@@ -87,9 +87,26 @@ export function gateOf(db: Db, f: Pick<FixtureRow, 'id' | 'away_id' | 'comp_id'>
 
 /** Taquilla de un partido en casa. */
 export function matchIncome(db: Db, f: FixtureRow) {
-  const g = gateOf(db, f);
+  const g = gateOf(db, f), bar = FOOD[facility(db, 'food')]!;
+  if (bar) move(db, 'bares', g.crowd * price0(db) * bar);
   move(db, 'taquilla', g.eur, `${g.crowd.toLocaleString('es-ES')} espectadores`);
   setSetting(db, 'crowd_last', JSON.stringify({ crowd: g.crowd, cap: g.cap, full: g.full }));
+}
+
+/** Lo que deja cada aficionado en los bares (en entradas normales) y lo que vende la tienda al año (en sueldos del club). */
+const FOOD = [0, 0.05, 0.095, 0.14, 0.185, 0.23], SHOP = [0, 0.012, 0.022, 0.034, 0.048, 0.064];
+/** Lo que ingresaría al año una instalación en cada nivel, para enseñarlo antes de pagar. */
+export function yearly(db: Db, k: Facility, n: number): number | null {
+  const wb = base(db).wb, c = club(db, uni(db).user_club_id!), crowd = Math.min(c.capacity, demand(db));
+  if (k === 'shop') return SHOP[n]! * wb;
+  if (k === 'food') return FOOD[n]! * price0(db) * crowd * HOME;
+  if (k === 'access') return c.capacity > demand(db) ? demand(db) / (1 + facility(db, 'access') * 0.035) * n * 0.035 * price0(db) * HOME : 0;
+  return null;
+}
+/** Se venden más camisetas cuando se gana. */
+function mood(db: Db): number {
+  const u = uni(db), me = u.user_club_id!, l = db.rows<{ home_id: number; hg: number; ag: number }>('SELECT home_id, hg, ag FROM fixture WHERE season = ? AND played = 1 AND (home_id = ? OR away_id = ?) ORDER BY day DESC LIMIT 6', [u.season, me, me]);
+  return l.length ? 0.75 + (l.filter((x) => (x.home_id === me ? x.hg > x.ag : x.ag > x.hg)).length / l.length) * 0.55 : 1;
 }
 
 /** El día 30 de cada mes: televisión, patrocinio, sueldos y mantenimiento. */
@@ -101,6 +118,8 @@ export function monthly(db: Db, u: Universe, fromDay: number, toDay: number) {
     if (k * 30 <= b.since) continue;
     move(db, 'tv', (b.wb * 0.5) / MONTHS);
     move(db, 'patrocinio', (b.wb * 0.28) / MONTHS);
+    const shop = SHOP[facility(db, 'shop')]!;
+    if (shop) move(db, 'tienda', (b.wb * shop * mood(db)) / MONTHS);
     move(db, 'sueldos', -w / MONTHS);
     move(db, 'mantenimiento', (-b.wb * (0.018 + upkeep(db))) / MONTHS);
     const works = getSetting(db, 'works');
@@ -118,13 +137,14 @@ function finishWorks(db: Db, cap: number) {
 
 /* ---------------- inversiones ---------------- */
 /** Mantener instalaciones buenas también cuesta más cada nivel. */
-export const upkeep = (db: Db) => (['training', 'academy', 'scouting'] as Facility[]).reduce((s, k) => s + UPKEEP[facility(db, k)]!, 0);
+export const upkeep = (db: Db) => SPORT.reduce((s, k) => s + UPKEEP[facility(db, k)]!, 0);
 const UPKEEP = [0, 0.002, 0.005, 0.009, 0.015, 0.023];
 export function facilityCost(db: Db, k: Facility): number | null {
   const n = facility(db, k);
   if (n >= 5) return null;
   // cada nivel cuesta bastante más que el anterior
-  return Math.round(Math.max(3e5 * (1 + n), base(db).wb * [0.026, 0.05, 0.088, 0.145, 0.23][n]!) / 1e5) * 1e5;
+  const k0 = TRADE.includes(k) ? [0.022, 0.034, 0.052, 0.076, 0.11] : [0.026, 0.05, 0.088, 0.145, 0.23];
+  return Math.round(Math.max((TRADE.includes(k) ? 2e5 : 3e5) * (1 + n), base(db).wb * k0[n]!) / 1e5) * 1e5;
 }
 export function upgradeFacility(db: Db, k: Facility): { ok: boolean; msg: string } {
   const cost = facilityCost(db, k), u = uni(db), c = club(db, u.user_club_id!);
@@ -165,7 +185,7 @@ export function seasonMoney(db: Db, S: number, prize: number, bonus: number, new
   return Math.max(0, Math.round(keep + prize + bonus + lump));
 }
 
-export const KINDS: Record<string, string> = { taquilla: 'Taquilla', tv: 'Televisión', patrocinio: 'Patrocinio', premio: 'Premios', cantera: 'Fichajes de cantera', directiva: 'Directiva', venta: 'Ventas', cesion: 'Cesiones', sueldos: 'Sueldos', mantenimiento: 'Mantenimiento', fichaje: 'Fichajes', obras: 'Obras', indemnizacion: 'Indemnizaciones' };
+export const KINDS: Record<string, string> = { taquilla: 'Taquilla', tienda: 'Tienda', bares: 'Bares', tv: 'Televisión', patrocinio: 'Patrocinio', premio: 'Premios', cantera: 'Fichajes de cantera', directiva: 'Directiva', venta: 'Ventas', cesion: 'Cesiones', sueldos: 'Sueldos', mantenimiento: 'Mantenimiento', fichaje: 'Fichajes', obras: 'Obras', indemnizacion: 'Indemnizaciones' };
 export function financeView(db: Db) {
   const u = uni(db), c = club(db, u.user_club_id!);
   const rows = db.rows<{ kind: string; total: number; n: number }>('SELECT kind, SUM(amount) AS total, COUNT(*) AS n FROM ledger WHERE season = ? GROUP BY kind', [u.season]);
@@ -178,6 +198,6 @@ export function financeView(db: Db) {
     auto: ticketAuto(db), next: (() => { const n = db.rows<FixtureRow & { riv: string }>('SELECT f.*, c.name AS riv FROM fixture f JOIN club c ON c.id = f.away_id WHERE f.season = ? AND f.played = 0 AND f.home_id = ? ORDER BY f.day LIMIT 1', [u.season, c.id])[0]; return n ? { riv: n.riv, ...gateOf(db, n) } : null; })(),
     ticket: ticketMul(db), price: price0(db) * ticketMul(db), demand: Math.round(demand(db)), crowd, avg: cr.length ? Math.round(cr.reduce((a, b) => a + b, 0) / cr.length) : null,
     stadium: stadiumPlan(db), works: works ? { cap: works.cap, days: Math.max(0, works.at - (u.season * 400 + u.day)) } : null,
-    facilities: (['training', 'academy', 'scouting'] as Facility[]).map((k) => ({ k, level: facility(db, k), cost: facilityCost(db, k) })),
+    facilities: [...TRADE, ...SPORT].map((k) => { const n = facility(db, k), now = yearly(db, k, n), next = n < 5 ? yearly(db, k, n + 1) : null; return { k, level: n, cost: facilityCost(db, k), gives: now, more: now !== null && next !== null ? next - now : null }; }),
   };
 }

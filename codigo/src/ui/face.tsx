@@ -17,6 +17,12 @@ const AFRICA = new Set(['SN', 'NG', 'GH', 'CI', 'ML', 'CM', 'GN', 'GA', 'CD', 'A
 const LATIN = new Set(['CL', 'PE', 'BO', 'DO', 'CU', 'SV', 'GT', 'HN', 'CR', 'PA', 'TN', 'EG', 'SA', 'IR', 'IQ']);
 const cache = new Map<string, string>();
 
+/** Tono de piel de esa semilla: el mismo en el retrato y en el muñeco del partido. */
+export function toneOf(seed: number, nat: string): Tone {
+  const m = MIX[nat] ?? (AFRICA.has(nat) ? [0.02, 0.08] : LATIN.has(nat) ? [0.25, 0.65] : [0.92, 0.04]), x = new Rng(seed * 7919 + 17).next();
+  return x < m[0]! ? 'light' : x < m[0]! + m[1]! ? 'mid' : 'dark';
+}
+
 export function Face({ seed, nat, age, kit, size = 44 }: { seed: number; nat: string; age: number; kit?: Pick<Kit, 'shirt' | 'shirt2'> | null; size?: number }) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const a = age >= 28 ? Math.min(age, 40) : age <= 18 ? 18 : age <= 20 ? 20 : age <= 24 ? 24 : 27;
@@ -25,9 +31,7 @@ export function Face({ seed, nat, age, kit, size = 44 }: { seed: number; nat: st
     const key = `${seed}|${nat}|${a}|${c1}|${c2}`;
     let s = cache.get(key);
     if (!s) {
-      const r = new Rng(seed * 7919 + 17), m = MIX[nat] ?? (AFRICA.has(nat) ? [0.02, 0.08] : LATIN.has(nat) ? [0.25, 0.65] : [0.92, 0.04]), x = r.next();
-      const tone: Tone = x < m[0]! ? 'light' : x < m[0]! + m[1]! ? 'mid' : 'dark';
-      s = portraitSvg(seed, tone, a, [c1, c2, c1], !['JP', 'KR'].includes(nat));
+      s = portraitSvg(seed, toneOf(seed, nat), a, [c1, c2, c1], !['JP', 'KR'].includes(nat));
       if (cache.size > 500) cache.clear();
       cache.set(key, s);
     }

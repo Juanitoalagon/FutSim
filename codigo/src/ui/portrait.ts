@@ -7,7 +7,7 @@
 import { Rng } from '../core/rng';
 
 export type Tone = 'light' | 'mid' | 'dark';
-const SKINS: Record<Tone, string[]> = {
+export const SKINS: Record<Tone, string[]> = {
   light: ['#f0cdb2', '#e8bd9e', '#dfae8c', '#eac4a4'],
   mid: ['#c99570', '#b98361', '#ad7753', '#d1a07b'],
   dark: ['#8d5f45', '#7b4f38', '#68412d', '#593625'],

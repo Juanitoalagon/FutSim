@@ -1,4 +1,5 @@
 /** Consultas para las pantallas. */
+import { climaOn, weatherOf } from './weather';
 import { ATTR_KEYS, type Attrs, POS_ES, POS_LINE, POS_ORDER, type Pos, cardStats } from './attributes';
 import { compName, getWorld } from './worldcfg';
 import { type CoachRow, coachFee, coachOf, coachOverall } from './coach';
@@ -13,14 +14,15 @@ import { CUP_PRIZE, PRIZE, SUPER } from './cups';
 import { NATIONS, NCOMP, type NFix, callUps, nTable, nationLevel, nationName } from './nations';
 import { type Db, getSetting } from './schema';
 import { boardObjective } from './objective';
-import { ACADEMY_MAX, type F7Cup, f7Call, nextF7, youthMarket } from './youth';
+import { nationCode } from './importer';
+import { ACADEMY_MAX, type F7Cup, f7Call, nextF7, scoutView, youthMarket } from './youth';
 import { learning, parseBook } from './styles';
 import { CHOICES, type Decision, type Prospect, effortOf, ensureAcademy, facility, loadWord, recentShare, seenPot, trainOf, trainPlan, weeksForPos } from './career';
 import { closingDay, optionFee, preTerms } from './market';
 import { FIT_KEYS, fitOf, profile } from './fit';
 import { bestInstr, explain, scout } from './plan';
 import { type FixtureRow, type PlayerRow, chooseKits, getClub, getUniverse, kitsOf, posList, readyTactic, seasonFinished, standings, stylesOf, toSquad } from './season';
-import { DEFAULT_INSTR, ROLE, roleRating, rolesFor, type Tactic, knowsPos, placeValue, slotPos, styleText, zoneMap, aiTactic } from './tactics';
+import { DEFAULT_INSTR, ROLE, rateIn, rolesFor, type Tactic, knowsPos, placeValue, slotPos, styleText, zoneMap, aiTactic } from './tactics';
 import { CUP_ROUND_NAME, attrsOf, dayLabel, windowOpen } from './world';
 
 /** La liga que se enseña de un club (en países sin tercera categoría, los de abajo se miran con la segunda). */
@@ -52,6 +54,8 @@ export function fixtureView(db: Db, f: FixtureRow) {
     day: f.day, date: dayLabel(f.season, f.day, true), season: f.season,
     home: { id: h.id, name: h.name, short: h.short, kit: kitsOf(h).home }, away: { id: a.id, name: a.name, short: a.short, kit: chooseKits(h, a)[1] },
     hg: f.hg, ag: f.ag, hp: f.hp, ap: f.ap, played: !!f.played,
+    /** Qué tiempo hará (solo de los que faltan). */
+    clima: f.played ? null : weatherOf(db, f),
     /** Marcador de la ida (local-visitante de este partido), si es una vuelta. */
     agg: legInfo(db, f)?.agg ?? null,
   };
@@ -67,7 +71,7 @@ export function home(db: Db) {
   const last = db.rows<FixtureRow>('SELECT * FROM fixture WHERE season = ? AND played = 1 AND (home_id = ? OR away_id = ?) ORDER BY day DESC LIMIT 5', [u.season, c.id, c.id]);
   const table = standings(db, u.season, leagueOf(db, c.comp_id));
   const pos = table.findIndex((r) => r.club_id === c.id);
-  const news = db.rows<{ id: number; kind: string; title: string; body: string; unread: number; day: number; season: number }>('SELECT * FROM news ORDER BY id DESC LIMIT 6');
+  const news = db.rows<{ id: number; kind: string; title: string; body: string; unread: number; day: number; season: number }>("SELECT * FROM news WHERE kind != 'resultado' ORDER BY id DESC LIMIT 6");
   const offers = Number(db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM offer WHERE status = 'pendiente'")[0]!.n);
   const injured = db.rows<{ short: string; injury_days: number }>('SELECT short, injury_days FROM player WHERE club_id = ? AND injury_days > 0 ORDER BY injury_days DESC', [c.id]);
   const banned = db.rows<{ short: string; ban: number }>('SELECT short, ban FROM player WHERE club_id = ? AND ban > 0', [c.id]);
@@ -75,7 +79,7 @@ export function home(db: Db) {
   if (next) preview = rivalReport(db, next);
   const seasonEnded = seasonFinished(db, u);
   const objective = boardObjective(db, c.id);
-  const unread = Number(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM news WHERE unread = 1')[0]!.n);
+  const unread = Number(db.rows<{ n: number }>("SELECT COUNT(*) AS n FROM news WHERE unread = 1 AND kind != 'resultado'")[0]!.n);
   // contratos que acaban: aviso desde enero y repaso antes de cerrar la temporada
   const expiring = u.day >= 153 ? db.rows<{ id: number; short: string; ovr: number; pot: number; age: number }>('SELECT id, short, ovr, pot, ? - birth_year AS age FROM player WHERE club_id = ? AND retired = 0 AND loan_from IS NULL AND loan_ext IS NULL AND contract_end <= ? AND next_club IS NULL ORDER BY ovr DESC', [u.season, c.id, u.season]) : [];
   // decisiones pendientes con el vestuario
@@ -114,7 +118,7 @@ export function home(db: Db) {
     euro: euro ? { comp: euro.comp_id, name: compLabel(db, euro.comp_id), alive: Number(euro.left) > 0 } : null,
     objective,
     pause: breakInfo(db, u.day, u.season, next?.day ?? null, c.id),
-    delegate: getSetting(db, 'delegate') ?? 'none',
+    delegate: getSetting(db, 'delegate') ?? 'none', clima: climaOn(db),
     assistant: c.assistant ? JSON.parse(c.assistant) : null,
     coach: coachView(coachOf(db, c.id), u.season),
     compName: compLabel(db, leagueOf(db, c.comp_id)),
@@ -200,7 +204,7 @@ export function playerDetail(db: Db, pid: number) {
   if (!p) return null;
   const a = attrsOf(p);
   const positions = posList(p.positions);
-  const zones = zoneMap(a, positions, p.foot as 'D' | 'I', p.weak_foot);
+  const zones = zoneMap(a, positions, p.foot as 'D' | 'I', p.weak_foot, p.ovr);
   const seasons = db.rows<Record<string, number | string>>(
     `SELECT m.season, m.comp_id, c.short AS club, COUNT(*) AS gp, SUM(m.started) AS gs, SUM(m.minutes) AS mins, SUM(m.goals) AS goals, SUM(m.assists) AS assists,
       SUM(m.shots) AS shots, SUM(m.sot) AS sot, ROUND(SUM(m.xg),2) AS xg, SUM(m.passes) AS passes, SUM(m.passes_ok) AS passes_ok, SUM(m.key_passes) AS kp,
@@ -233,7 +237,7 @@ export function playerDetail(db: Db, pid: number) {
     club: club ? { id: club.id, name: club.name, short: club.short, kit: kitsOf(club).home } : null, condition: Math.round(p.condition), load: Math.round(Number(pr.load ?? 0)), loadWord: loadWord(Number(pr.load ?? 0)), morale: Math.round(p.morale), form: p.form,
     injury: p.injury_days, injuryName: p.injury, ban: p.ban, listed: !!p.listed, source: p.source, ...made(p),
     attrs: a, card: cardStats(a), zones, heat, seasons, trend: [...trend, { season: u.season, ovr: p.ovr }],
-    styles: (parse(pr.styles) as string[] | null) ?? [], eaRoles: (parse(pr.roles) as [string, string, number][] | null) ?? [], workRate: (pr.work_rate as string | null) ?? null,
+    styles: ((parse(pr.styles) as string[] | null) ?? []).filter((x) => x !== 'None'), eaRoles: (parse(pr.roles) as [string, string, number][] | null) ?? [], workRate: (pr.work_rate as string | null) ?? null,
     loanFrom: loanFrom ? { id: loanFrom.id, name: loanFrom.name } : null, loanExt: (pr.loan_ext as string | null) ?? null,
     games: games.map((g) => ({ ...g, vs: clubs.get(Number(g.club_id) === Number(g.home_id) ? Number(g.away_id) : Number(g.home_id)), home: Number(g.club_id) === Number(g.home_id), date: dayLabel(u.season, Number(g.day)) })) as Record<string, string | number | boolean | undefined>[],
     mine,
@@ -351,7 +355,7 @@ export function matchDetail(db: Db, fid: number) {
   const names = new Map(ps.map((p) => [Number(p.player_id), String(p.short)]));
   // con la ropa que llevaron ese día
   v.away.kit = chooseKits(getClub(db, f.home_id), getClub(db, f.away_id))[1];
-  return { ...v, stats, players: ps, names: Object.fromEntries(names) };
+  return { ...v, me: getUniverse(db)?.user_club_id ?? null, stats, players: ps, names: Object.fromEntries(names) };
 }
 
 export function searchPlayers(db: Db, q: { text?: string; pos?: string[]; minOvr?: number; maxAge?: number; maxValue?: number; where?: 'all' | 'free' | 'l1' | 'l2' | 'listed' | 'world' | 'foreign' | string; sort?: string; limit?: number; role?: string }) {
@@ -404,8 +408,8 @@ export function searchPlayers(db: Db, q: { text?: string; pos?: string[]; minOvr
 
 /** Lo que rinde en un puesto haciendo un papel concreto, y si de verdad es de los suyos (no solo que sea bueno). */
 function roleFit(p: PlayerRow, at: Pos, role: string): { v: number; suits: boolean } {
-  const s = toSquad(p), v = roleRating(s.attrs, s.positions, at, role, s.foot, s.weak_foot);
-  return { v: Math.round(v), suits: v >= Math.max(...rolesFor(at).map((r) => roleRating(s.attrs, s.positions, at, r.key, s.foot, s.weak_foot))) - 1.2 };
+  const s = toSquad(p), v = rateIn(s, at, role);
+  return { v: Math.round(v), suits: v >= Math.max(...rolesFor(at).map((r) => rateIn(s, at, r.key))) - 1.2 };
 }
 /** Los inventados por el juego llevan cara (`made`: su semilla); los reales, no. */
 const made = (p: { origin: string; face: number }) => ({ made: p.origin === 'real' ? null : p.face });
@@ -427,9 +431,7 @@ export function recommended(db: Db, at: Pos | null = null, role: string | null =
   const u = getUniverse(db)!;
   const me = u.user_club_id!;
   // solo se lee: con los clubes ya leídos no hace falta volver a preguntar por cada jugador
-  const memo = new Map<string, unknown[]>();
-  const ro = Object.create(db) as Db;
-  ro.rows = (<T,>(sql: string, args?: unknown[]) => { const k = sql + JSON.stringify(args ?? []); let r = memo.get(k); if (!r) memo.set(k, r = db.rows(sql, args as never)); return r as T[]; }) as Db['rows'];
+  const ro = readOnly(db);
   const cash = moneyOf(db);
   const rows = db.rows<PlayerRow>('SELECT * FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [me]);
   const sq = rows.map((r) => ({ r, s: { ...toSquad(r), condition: 100, available: true } }));
@@ -515,6 +517,48 @@ export function recommended(db: Db, at: Pos | null = null, role: string | null =
   return { at, groups: groups as { pos: Pos; why: string; starter: boolean; title?: string; list: (typeof groups)[number]['list'] }[], money: cash, mean: Math.round(mean), names: POS_ES };
 }
 
+/** Con los clubes ya leídos no hace falta volver a preguntar por cada jugador (solo para leer). */
+function readOnly(db: Db): Db {
+  const memo = new Map<string, unknown[]>(), ro = Object.create(db) as Db;
+  ro.rows = (<T,>(sql: string, args?: unknown[]) => { const k = sql + JSON.stringify(args ?? []); let r = memo.get(k); if (!r) memo.set(k, r = db.rows(sql, args as never)); return r as T[]; }) as Db['rows'];
+  return ro;
+}
+/**
+ * Quién quiere venir: gente que por su situación (libre, sin minutos, acaba contrato, en venta, daría un salto o quiere
+ * volver a casa) ha hecho saber que le gustaría jugar aquí. Cambia cada dos semanas.
+ */
+export function interested(db: Db) {
+  const u = getUniverse(db)!, me = u.user_club_id!, mc = getClub(db, me), ro = readOnly(db), cash = moneyOf(db), turn = Math.floor((u.season * 400 + u.day) / 14);
+  const mine = db.rows<{ ovr: number }>('SELECT ovr FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL ORDER BY ovr DESC LIMIT 16', [me]), mean = mine.reduce((s, p) => s + p.ovr, 0) / Math.max(1, mine.length) || 60;
+  const home = (mc as unknown as { country?: string | null }).country ? nationCode((mc as unknown as { country: string }).country) : 'ES';
+  const rows = db.rows<PlayerRow & { club: string | null; clevel: number | null; ccountry: string | null }>(
+    `SELECT p.*, c.short AS club, c.level AS clevel, c.country AS ccountry FROM player p LEFT JOIN club c ON c.id = p.club_id WHERE p.retired = 0 AND COALESCE(p.club_id, -1) != ? AND p.next_club IS NULL AND p.loan_ext IS NULL AND p.loan_from IS NULL
+      AND ((p.ovr BETWEEN ? AND ?) OR (? - p.birth_year <= 21 AND p.pot >= ? AND p.ovr >= ?)) AND p.value <= ?`, [me, mean - 5, mean + 5, u.season, mean + 3, mean - 14, cash.budget * 1.6 + 1]);
+  const mins = new Map(db.rows<{ id: number; m: number }>('SELECT player_id AS id, SUM(minutes) AS m FROM pmatch WHERE season = ? GROUP BY player_id', [u.season]).map((r) => [r.id, r.m]));
+  const games = new Map(db.rows<{ c: number; n: number }>('SELECT club_id AS c, COUNT(DISTINCT fixture_id) AS n FROM pmatch WHERE season = ? GROUP BY club_id', [u.season]).map((r) => [r.c, r.n]));
+  const out: { p: (typeof rows)[number]; why: string; s: number }[] = [];
+  for (const p of rows) {
+    const age = u.season - p.birth_year, g = p.club_id ? games.get(p.club_id) ?? 0 : 0, share = g >= 6 ? (mins.get(p.id) ?? 0) / (g * 90) : null, ways: [number, string][] = [];
+    if (!p.club_id) ways.push([0.5, 'Está libre y busca equipo.']);
+    if (p.listed) ways.push([0.3, `El ${p.club} lo ha puesto en venta.`]);
+    if (p.club_id && p.contract_end <= u.season) ways.push([0.2, `Acaba contrato con el ${p.club} y no ha renovado.`]);
+    if (share !== null && share < 0.22 && p.ovr >= mean - 3) ways.push([0.3, `Apenas juega en el ${p.club} (${Math.round(share * 100)} % de los minutos).`]);
+    if (p.clevel !== null && mc.level >= p.clevel + 4 && age <= 25) ways.push([0.12, `Venir aquí sería un salto para él.`]);
+    if (p.nationality === home && p.ccountry && nationCode(p.ccountry) !== home && age >= 27) ways.push([0.22, 'Quiere volver a jugar en casa.']);
+    if (!ways.length) continue;
+    // cada dos semanas se mueve el mercado: no siempre son los mismos
+    const h = ((Math.imul(p.id ^ (turn * 7919), 2654435761) >>> 0) % 1000) / 1000, best = ways.sort((a, b) => b[0] - a[0])[0]!;
+    // los que están por encima del equipo llaman mucho menos
+    if (h > ways.reduce((s, w) => s + w[0], 0) * 0.55 * Math.max(0.12, Math.min(1, 1 - (p.ovr - mean - 1) * 0.24))) continue;
+    if (!interest(ro, p, me).ok) continue;
+    out.push({ p, why: best[1], s: p.ovr + Math.max(0, p.pot - p.ovr) * (age <= 23 ? 0.45 : 0.1) - Math.max(0, age - 30) * 0.8 + h * 4 });
+  }
+  const list = out.sort((a, b) => b.s - a.s).slice(0, 60).map(({ p, why, s }) => ({ p, why, s, fee: askingFee(ro, p), wage: wageDemand(ro, p, me) })).filter((x) => x.fee <= cash.budget * 1.25 && x.wage <= Math.max(cash.wageRoom, 1) * 1.15).slice(0, 16);
+  return { window: cash.window, budget: cash.budget, wageRoom: cash.wageRoom, days: 14 - ((u.season * 400 + u.day) % 14), list: list.map((x) => ({
+    id: x.p.id, short: x.p.short, pos: posList(x.p.positions)[0]!, positions: posList(x.p.positions), age: u.season - x.p.birth_year, ovr: x.p.ovr, pot: x.p.pot, club: x.p.club ?? 'Libre', nat: x.p.nationality, cupo: cupoOf(x.p.nationality), ...made(x.p), why: x.why, fee: x.fee, wage: x.wage, can: x.fee <= cash.budget && x.wage <= cash.wageRoom,
+  })) };
+}
+
 /** Ofertas pendientes, con todo lo que hace falta para decidir sin conocer al jugador. */
 export function offers(db: Db) {
   const u = getUniverse(db)!, me = u.user_club_id;
@@ -560,11 +604,15 @@ export function clubInfo(db: Db, clubId: number) {
 }
 
 export function news(db: Db) {
-  const rows = db.rows<{ id: number; kind: string; title: string; body: string; unread: number; day: number; season: number }>('SELECT * FROM news ORDER BY id DESC LIMIT 120');
+  const rows = db.rows<{ id: number; kind: string; title: string; body: string; unread: number; day: number; season: number }>("SELECT * FROM news WHERE kind != 'resultado' ORDER BY id DESC LIMIT 120");
   db.exec('UPDATE news SET unread = 0 WHERE unread = 1');
+  // si la noticia va de un jugador (del club o que acaba de moverse), al tocarla se abre su ficha
+  const me = getUniverse(db)!.user_club_id;
+  const people = db.rows<{ id: number; short: string; name: string }>('SELECT id, short, name FROM player WHERE retired = 0 AND (club_id = ? OR loan_from = ? OR id IN (SELECT player_id FROM transfer ORDER BY id DESC LIMIT 60))', [me, me]).filter((p) => p.short.length > 2).sort((a, b) => b.name.length - a.name.length);
+  const about = (t: string) => people.find((p) => t.includes(p.name) || new RegExp(`(^|[^\\p{L}])${p.short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\p{L}]|$)`, 'u').test(t))?.id ?? null;
   return rows.map((n) => {
     const [body, ref] = n.body.split('§');
-    return { ...n, body: body ?? '', ref: ref ? Number(ref) : null, date: dayLabel(n.season, n.day) };
+    return { ...n, body: body ?? '', ref: ref ? Number(ref) : null, pid: ref ? null : about(n.title), date: dayLabel(n.season, n.day) };
   });
 }
 
@@ -649,6 +697,7 @@ export function academy(db: Db) {
     won: Number(getSetting(db, 'f7won') ?? '0'),
   };
 }
+export const scouts = (db: Db) => ({ ...scoutView(db), budget: getClub(db, getUniverse(db)!.user_club_id!).budget });
 export const youthTargets = (db: Db) => ({ pos: getSetting(db, 'youthpos') ?? '', list: youthMarket(db), budget: getClub(db, getUniverse(db)!.user_club_id!).budget });
 
 export function training(db: Db) {

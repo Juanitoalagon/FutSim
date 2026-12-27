@@ -96,13 +96,14 @@ export interface ZoneInfo {
   roles: { key: string; name: string; v: number }[];
 }
 /** Mapa de calor del jugador: media en cada zona de la pizarra con su mejor rol. */
-export function zoneMap(a: Attrs, listed: Pos[], foot: Foot, weakFoot: number): ZoneInfo[] {
+export function zoneMap(a: Attrs, listed: Pos[], foot: Foot, weakFoot: number, ovr?: number): ZoneInfo[] {
+  const off = anchorOf({ attrs: a, positions: listed, foot, weak_foot: weakFoot, ovr });
   const out: ZoneInfo[] = [];
   for (let row = 0; row < 6; row++)
     for (let col = 0; col < 5; col++) {
       const pos = zonePos(row, col);
       if (!pos) continue;
-      const roles = rolesFor(pos).map((r) => ({ key: r.key, name: r.name, v: roleRating(a, listed, pos, r.key, foot, weakFoot) })).sort((x, y) => y.v - x.v);
+      const roles = rolesFor(pos).map((r) => ({ key: r.key, name: r.name, v: Math.max(1, roleRating(a, listed, pos, r.key, foot, weakFoot) + off) })).sort((x, y) => y.v - x.v);
       out.push({ row, col, pos, best: roles[0]!.v, role: roles[0]!.name, roles });
     }
   return out;
@@ -128,8 +129,28 @@ export const FORMATIONS: Record<string, [number, number][]> = {
   '3-4-2-1': [[0, 2], [1, 1], [1, 2], [1, 3], [3, 0], [3, 1], [3, 3], [3, 4], [4, 1], [4, 3], [5, 2]],
   '5-3-2': [[0, 2], [2, 0], [1, 1], [1, 2], [1, 3], [2, 4], [3, 1], [3, 2], [3, 3], [5, 1], [5, 3]],
   '5-4-1': [[0, 2], [2, 0], [1, 1], [1, 2], [1, 3], [2, 4], [3, 0], [3, 1], [3, 3], [3, 4], [5, 2]],
+  '4-4-1-1': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [3, 0], [3, 1], [3, 3], [3, 4], [4, 2], [5, 2]],
+  '4-5-1': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [3, 0], [3, 1], [3, 2], [3, 3], [3, 4], [5, 2]],
+  '4-2-2-2': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [2, 1], [2, 3], [4, 1], [4, 3], [5, 1], [5, 3]],
+  '4-3-2-1': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [3, 1], [3, 2], [3, 3], [4, 1], [4, 3], [5, 2]],
+  '4-1-3-2': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [2, 2], [3, 0], [4, 2], [3, 4], [5, 1], [5, 3]],
+  '4-2-4': [[0, 2], [1, 0], [1, 1], [1, 3], [1, 4], [3, 1], [3, 3], [4, 0], [4, 4], [5, 1], [5, 3]],
+  '3-4-1-2': [[0, 2], [1, 1], [1, 2], [1, 3], [3, 0], [3, 1], [3, 3], [3, 4], [4, 2], [5, 1], [5, 3]],
+  '3-1-4-2': [[0, 2], [1, 1], [1, 2], [1, 3], [2, 2], [3, 0], [3, 1], [3, 3], [3, 4], [5, 1], [5, 3]],
+  '3-2-4-1': [[0, 2], [1, 1], [1, 2], [1, 3], [2, 1], [2, 3], [4, 0], [4, 1], [4, 3], [4, 4], [5, 2]],
+  '3-3-1-3': [[0, 2], [1, 1], [1, 2], [1, 3], [2, 2], [3, 1], [3, 3], [4, 2], [4, 0], [4, 4], [5, 2]],
+  '5-2-3': [[0, 2], [2, 0], [1, 1], [1, 2], [1, 3], [2, 4], [3, 1], [3, 3], [4, 0], [4, 4], [5, 2]],
+  '5-2-1-2': [[0, 2], [2, 0], [1, 1], [1, 2], [1, 3], [2, 4], [3, 1], [3, 3], [4, 2], [5, 1], [5, 3]],
 };
-export const FORMATION_NAMES = Object.keys(FORMATIONS);
+/** Para qué sirve cada dibujo, en una frase. */
+export const FORMATION_WHY: Record<string, string> = {
+  '4-4-2': 'Dos líneas claras y dos puntas. Fácil de entender.', '4-3-3': 'Extremos abiertos y tres medios: presión y bandas.', '4-2-3-1': 'Dos que sujetan y un mediapunta detrás del delantero.', '4-1-4-1': 'Un ancla y cuatro por delante: cuesta jugar entre líneas.',
+  '4-4-2 rombo': 'Manda por dentro; las bandas, para los laterales.', '4-3-1-2': 'Tres medios que trabajan, un mediapunta y dos puntas.', '3-5-2': 'Carrileros largos y superioridad en el medio.', '3-4-3': 'Tres arriba muy abiertos: ofensivo.', '3-4-2-1': 'Dos mediapuntas entre líneas.', '5-3-2': 'Cinco atrás y dos para la contra.', '5-4-1': 'Lo más cerrado: esperar y sufrir.',
+  '4-4-1-1': 'Un 4-4-2 con un punta que baja a jugar.', '4-5-1': 'Cinco en el medio: el rival no encuentra pase.', '4-2-2-2': 'Dos pivotes, dos mediapuntas y dos puntas: todo por dentro.', '4-3-2-1': 'El árbol de Navidad: tres medios y dos mediapuntas.', '4-1-3-2': 'Un ancla y mucha gente llegando arriba.', '4-2-4': 'Cuatro arriba: a por el partido, con el medio vacío.',
+  '3-4-1-2': 'Carrileros, un mediapunta y dos puntas.', '3-1-4-2': 'Un ancla delante de tres centrales y dos puntas.', '3-2-4-1': 'Cinco para atacar y cinco para defender: mucho balón.', '3-3-1-3': 'Presión por todo el campo y tres arriba. Exige piernas.', '5-2-3': 'Cinco atrás y tres que salen disparados.', '5-2-1-2': 'Cinco atrás, un mediapunta y dos puntas.',
+};
+/** Ordenados por los que defienden: primero los de cuatro, luego los de tres y los de cinco. */
+export const FORMATION_NAMES = [...Object.keys(FORMATIONS)].sort((a, b) => '435'.indexOf(a[0]!) - '435'.indexOf(b[0]!) || 0);
 
 export function slotPos(s: { row: number; col: number }): Pos {
   return zonePos(s.row, s.col) ?? 'CM';
@@ -165,8 +186,8 @@ export interface Instructions {
   /** Dos contra uno a quien se va siempre de su par: también automático, salvo que se apague. */
   double?: 'auto' | 'no';
 }
-export type ShapeAtt = 'base' | 'laterales' | 'izquierda' | 'derecha' | 'salida3' | 'pivote';
-export type ShapeDef = 'base' | 'cinco' | 'extremos' | 'dos' | 'cerrado';
+export type ShapeAtt = 'base' | 'laterales' | 'izquierda' | 'derecha' | 'salida3' | 'pivote' | 'dentro' | 'llegada';
+export type ShapeDef = 'base' | 'cinco' | 'extremos' | 'dos' | 'cerrado' | 'medio5';
 export const SHAPE_ATT: Record<ShapeAtt, [string, string]> = {
   base: ['Como el dibujo', 'Cada uno sube según su rol.'],
   laterales: ['Laterales de extremos', 'Los dos laterales suben hasta arriba y los extremos se meten por dentro.'],
@@ -174,6 +195,8 @@ export const SHAPE_ATT: Record<ShapeAtt, [string, string]> = {
   derecha: ['Sube el lateral derecho', 'El derecho hace de extremo y el izquierdo se queda de tercer central.'],
   salida3: ['Salida de tres', 'Un medio baja entre los centrales y los laterales suben.'],
   pivote: ['Un central al medio', 'Un central se adelanta de mediocentro para tener uno más en el medio.'],
+  dentro: ['Laterales por dentro', 'Los laterales se meten al medio al salir jugando y los extremos se quedan toda la banda.'],
+  llegada: ['El mediapunta al área', 'Uno del medio se mete de segundo delantero cada vez que se ataca.'],
 };
 export const SHAPE_DEF: Record<ShapeDef, [string, string]> = {
   base: ['Como el dibujo', 'Se defiende con las líneas del dibujo.'],
@@ -181,6 +204,7 @@ export const SHAPE_DEF: Record<ShapeDef, [string, string]> = {
   extremos: ['Extremos que bajan', 'Los de banda ayudan a su lateral hasta el fondo.'],
   dos: ['4-4-2 sin balón', 'Los de banda bajan al medio y el mediapunta se queda con el delantero.'],
   cerrado: ['Autobús', 'Un medio baja de quinto defensa y los de banda también defienden.'],
+  medio5: ['Cinco en el medio', 'Los de banda y el mediapunta bajan a la línea del medio: 4-5-1 sin balón.'],
 };
 /**
  * Dónde juega cada uno de verdad con balón o sin él: [fila, carril] por hueco del dibujo. Un mismo once puede defender
@@ -210,12 +234,15 @@ export function phaseSlots(slots: { row: number; col: number; role: string; pid?
       // con dos centrales, el otro lateral cierra de tercero
       if (cbs().length === 2) { const [a, b] = cbs(); set(o, 1, c ? 1 : 3); set(c ? a : b, 1, 2); set(c ? b : a, 1, c ? 3 : 1); }
     }
+    if (k === 'dentro') for (const c of [0, 4] as const) { const i = back(c), to = c ? 3 : 1; if (i !== undefined && !out.some((s) => s.row === 2 && s.col === to)) set(i, 2, to); }
+    if (k === 'llegada' && find((s) => s.row === 5).length < 3) { const w = find((s) => s.row >= 3 && s.row <= 4 && s.col >= 1 && s.col <= 3).sort((a, b) => out[b]!.row - out[a]!.row || ROLE[slots[b]!.role]!.b.up - ROLE[slots[a]!.role]!.b.up || a - b)[0], st = find((s) => s.row === 5); if (w !== undefined) { const side = st.length === 2 ? 2 : out[w]!.col >= 2 ? 3 : 1; if (st.length === 1) set(st[0], 5, side === 3 ? 1 : 3); set(w, 5, side); } }
     if (k === 'salida3' && cbs().length <= 2) { set(anchor(), 1, 2); for (const c of [0, 4] as const) set(back(c), 3, c); }
     if (k === 'pivote') { const l = cbs(); if (l.length >= 2) { const i = l.length >= 3 ? l.find((x) => out[x]!.col === 2) ?? l[0]! : l.sort((a, b) => ROLE[slots[b]!.role]!.b.through - ROLE[slots[a]!.role]!.b.through || a - b)[0]!; set(i, 2, 2); if (l.length === 2) { const o = l.find((x) => x !== i)!; set(o, 1, 2); for (const c of [0, 4] as const) { const b = back(c); if (b !== undefined && out[b]!.row <= 2) set(b, 1, c ? 3 : 1); } } } }
   } else {
     const k = I.shapeDef ?? 'base';
     if ((k === 'cinco' || k === 'cerrado') && cbs().length <= 2) set(anchor(), 1, 2);
     if (k === 'extremos' || k === 'cerrado') for (const c of [0, 4]) for (const w of find((s) => s.col === c && s.row >= 3)) set(w, back(c) === undefined ? 2 : 3, c);
+    if (k === 'medio5') { for (const c of [0, 4]) for (const w of find((s) => s.col === c && s.row === 4)) { const to = [c, c ? 3 : 1].find((q) => !out.some((s) => s.row === 3 && s.col === q)); if (to !== undefined) set(w, 3, to); } for (const w of find((s) => s.row === 4 && s.col >= 1 && s.col <= 3)) { const c = [out[w]!.col, 2, 1, 3].find((q) => !out.some((s) => s.row === 3 && s.col === q)); if (c !== undefined) set(w, 3, c); } }
     if (k === 'dos') { for (const c of [0, 4]) for (const w of find((s) => s.col === c && s.row === 4)) set(w, 3, c); if (find((s) => s.row === 5).length < 2) { const w = find((s) => s.row === 4 && s.col >= 1 && s.col <= 3)[0]; if (w !== undefined) { set(w, 5, 3); const st = find((s, i) => s.row === 5 && i !== w)[0]; set(st, 5, 1); } } }
   }
   return out;
@@ -226,7 +253,7 @@ export const DEFAULT_INSTR: Instructions = {
 };
 
 /** Planes rápidos: se ponen de un toque en Táctica o en pleno partido. */
-export type PlanKey = 'mio' | 'equilibrado' | 'ataque' | 'todo' | 'contra' | 'defensa' | 'autobus';
+export type PlanKey = 'mio' | 'equilibrado' | 'ataque' | 'todo' | 'contra' | 'defensa' | 'autobus' | 'posesion' | 'presion' | 'bandas' | 'dentro' | 'directo' | 'dormir';
 export const PLANS: Record<Exclude<PlanKey, 'mio'>, { name: string; icon: string; what: string; want?: 'att' | 'def'; instr: Partial<Instructions> }> = {
   equilibrado: { name: 'Equilibrado', icon: '⚖️', what: 'Orden y balón, sin arriesgar de más.', instr: { mentality: 3, line: 50, press: 50, compact: 50, width: 50, tempo: 50, passing: 45, counter: false, timeWasting: false, shapeAtt: 'base', shapeDef: 'base' } },
   ataque: { name: 'Ataque', icon: '⬆️', what: 'Línea adelantada, presión y laterales arriba.', instr: { mentality: 4, line: 60, press: 64, compact: 50, width: 60, tempo: 60, counter: false, timeWasting: false, shapeAtt: 'laterales', shapeDef: 'base' } },
@@ -234,6 +261,12 @@ export const PLANS: Record<Exclude<PlanKey, 'mio'>, { name: string; icon: string
   contra: { name: 'Contragolpe', icon: '⚡', what: 'Esperar juntos y salir rápido a la espalda.', instr: { mentality: 2, line: 36, press: 38, compact: 62, passing: 70, tempo: 66, counter: true, timeWasting: false, shapeAtt: 'base', shapeDef: 'extremos' } },
   defensa: { name: 'Defensivo', icon: '⬇️', what: 'Bloque medio y los de banda ayudando.', instr: { mentality: 2, line: 38, press: 40, compact: 64, tempo: 42, counter: true, timeWasting: false, shapeAtt: 'base', shapeDef: 'extremos' } },
   autobus: { name: 'Autobús', icon: '🚌', what: 'Cinco atrás, dos líneas pegadas y a perder tiempo.', want: 'def', instr: { mentality: 1, line: 22, press: 22, compact: 80, tempo: 32, passing: 62, counter: true, timeWasting: true, shapeAtt: 'base', shapeDef: 'cerrado' } },
+  posesion: { name: 'Posesión', icon: '🎯', what: 'Toque corto y paciencia: que corran ellos detrás del balón.', instr: { mentality: 3, line: 60, press: 58, compact: 52, passing: 18, tempo: 38, width: 58, crosses: 32, counter: false, timeWasting: false, shapeAtt: 'dentro', shapeDef: 'base' } },
+  presion: { name: 'Presión total', icon: '😤', what: 'Morder arriba y robar cerca de su área. Cansa mucho y deja campo detrás.', instr: { mentality: 4, line: 74, press: 86, compact: 66, passing: 48, tempo: 72, counter: true, timeWasting: false, shapeAtt: 'base', shapeDef: 'base' } },
+  bandas: { name: 'Por las bandas', icon: '↔️', what: 'Abrir el campo, laterales arriba y centros al área.', instr: { mentality: 4, width: 82, crosses: 82, passing: 52, tempo: 58, line: 55, press: 54, counter: false, timeWasting: false, shapeAtt: 'laterales', shapeDef: 'base' } },
+  dentro: { name: 'Por dentro', icon: '🔑', what: 'Juntarse en el medio, paredes y pases entre líneas.', instr: { mentality: 3, width: 26, crosses: 22, passing: 30, tempo: 60, line: 55, press: 55, compact: 60, focus: 'center', counter: false, timeWasting: false, shapeAtt: 'llegada', shapeDef: 'base' } },
+  directo: { name: 'Balón largo', icon: '🚀', what: 'Saltarse el medio y buscar al de arriba. Lo mejor con lluvia o nieve.', instr: { mentality: 3, passing: 88, tempo: 70, line: 42, press: 46, crosses: 66, width: 50, counter: false, timeWasting: false, shapeAtt: 'llegada', shapeDef: 'base' } },
+  dormir: { name: 'Dormir el partido', icon: '😴', what: 'Guardar el balón sin prisa y que pase el tiempo, sin encerrarse.', instr: { mentality: 2, line: 46, press: 40, compact: 60, passing: 16, tempo: 20, width: 56, crosses: 20, counter: false, timeWasting: true, shapeAtt: 'base', shapeDef: 'medio5' } },
 };
 
 /** Lanzadores: `fk` y `ck` desde la izquierda (y todo, en partidas antiguas); `fkR` y `ckR`, desde la derecha. */
@@ -294,7 +327,29 @@ export function emptySlots(formation: string): Slot[] {
   return f.map(([row, col]) => ({ row, col, role: defaultRole(zonePos(row, col) ?? 'CM'), pid: null }));
 }
 
-type Placeable = Pick<SquadPlayer, 'positions' | 'attrs' | 'foot' | 'weak_foot'>;
+type Placeable = Pick<SquadPlayer, 'positions' | 'attrs' | 'foot' | 'weak_foot'> & { ovr?: number };
+
+/**
+ * Lo que separa la media del jugador de su mejor papel en su puesto. Los roles se puntúan con otros pesos, así que un
+ * delantero de 62 podía dar 70 de ariete. Con esto, en su sitio rinde su media; si además hay un rol que le va mucho
+ * más que a la mayoría de los de su puesto, en ese sube unos puntos (4 como mucho). En los demás, menos.
+ */
+const NORMAL: Partial<Record<Pos, number>> = { GK: 0.4, CB: 1.8, LB: 2.2, RB: 2.2, LWB: 2.2, RWB: 2.2, CDM: 2.6, CM: 1.7, CAM: 2.2, LM: 3.7, RM: 3.7, LW: 4.8, RW: 4.8, ST: 2, CF: 2 };
+export const MAX_ROL = 4;
+const OFF = new WeakMap<Attrs, number>();
+function anchor(p: Placeable, ovr: number): number {
+  let best = -99, at = p.positions[0]!;
+  for (const q of p.positions) for (const r of rolesFor(q)) { const v = roleRating(p.attrs, p.positions, q, r.key, p.foot, p.weak_foot); if (v > best) { best = v; at = q; } }
+  return ovr - best + Math.max(0, Math.min(MAX_ROL, (best - ovr - (NORMAL[at] ?? 2)) * 0.7));
+}
+export function anchorOf(p: Placeable): number {
+  if (p.ovr === undefined) return 0;
+  let o = OFF.get(p.attrs);
+  if (o === undefined) OFF.set(p.attrs, (o = anchor(p, p.ovr)));
+  return o;
+}
+/** Media que da en un puesto y un papel concretos, en la misma escala que su media de siempre. */
+export const rateIn = (p: Placeable, pos: Pos, role: string): number => Math.max(1, roleRating(p.attrs, p.positions, pos, role, p.foot, p.weak_foot) + anchorOf(p));
 
 /** Mejor rol de un jugador en una posición (se queda con el que ya tiene si vale allí y rinde parecido). */
 export function bestRole(p: Placeable | undefined, pos: Pos, keep?: string): string {
@@ -322,7 +377,9 @@ export function knowsPos(listed: Pos[], q: Pos): boolean {
  * su sitio (la banda contraria, un mediapunta de lateral…). Sirve para colocar, no para jugar el partido.
  */
 const PV = new WeakMap<Attrs, Partial<Record<Pos, number>>>();
-export function placeValue(p: Placeable, pos: Pos): number {
+export const placeValue = (p: Placeable, pos: Pos): number => rawPlace(p, pos) + anchorOf(p);
+/** Sin ajustar a su media: solo para comparar unos atributos con otros (ver `fit.ts`). */
+export function rawPlace(p: Placeable, pos: Pos): number {
   let m = PV.get(p.attrs);
   if (!m) PV.set(p.attrs, (m = {}));
   return (m[pos] ??= placeValue0(p, pos));

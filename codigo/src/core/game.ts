@@ -1,4 +1,5 @@
 /** Operaciones de alto nivel que usa la interfaz (a través del hilo de datos). */
+import { weatherOf } from './weather';
 import type { MatchResult, MTeamIn } from './engine';
 import { addNews } from './news';
 import { makeName } from './names';
@@ -139,6 +140,8 @@ export interface LivePrep {
   capacity: number;
   night: boolean;
   coaches: [string | null, string | null];
+  /** Tus tácticas guardadas, para ponerlas en pleno partido. */
+  presets: Preset[];
   /** Goles de la ida, si es la vuelta de una eliminatoria. */
   agg: [number, number] | null;
 }
@@ -156,7 +159,7 @@ export function prepareLive(db: Db, fixtureId: number): LivePrep {
   // las finales, en campo neutral
   const neutral = isNeutral(f);
   return {
-    fixture: f, home: t.home, away: t.away, knockout: isKnockout(f), neutral, userSide, changes: t.changes,
+    fixture: f, home: t.home, away: t.away, knockout: isKnockout(f), neutral, userSide, changes: t.changes, presets: presets(db),
     label: f.label ?? `Jornada ${f.round}`, stadium: !neutral ? hc.stadium : isSuper(f.comp_id) ? superPlace(f.comp_id) : isEuro(f.comp_id) ? euroFinalPlace(f.comp_id) : getWorld(db).cupFinal, delegate, agg: legInfo(db, f)?.agg ?? null,
     assistant: c.assistant ? JSON.parse(c.assistant) : null,
     calibration: getWorld(db).mode,
@@ -209,7 +212,7 @@ export function tacticScreen(db: Db) {
     rival: nextRival(db, rows.map(toSquad), r.tactic),
     tactic: r.tactic,
     kit: kitsOf(getClub(db, u.user_club_id!)).home,
-    changes: r.changes,
+    changes: r.changes, presets: presets(db),
     extLimit: getWorld(db).extLimit ?? null,
     players: rows.map((p) => ({ ...toSquad(p), name: p.name, shirt: p.shirt, morale: p.morale, form: p.form, injury: p.injury_days, ban: p.ban, age: u.season - p.birth_year, height: p.height })),
   };
@@ -246,11 +249,34 @@ export function coachPlan(db: Db): (GamePlan & { rival: string; coach: { name: s
   const { max, isExt } = extRule(db, mc, f.comp_id);
   const usual = habitual(mc, mine.squad);
   const p = gamePlan(mine.tactic, mine.squad.map(toSquad), theirs.tactic, theirs.squad.map(toSquad), {
-    coach: co?.tactics ?? 60, home: f.home_id === me && !isNeutral(f), levels: [mc.level, rc.level], seed: planSeed(f, co?.id), maxExt: max, isExt, prefer: (slots) => habitPrefer(usual, slots as never),
+    coach: co?.tactics ?? 60, home: f.home_id === me && !isNeutral(f), levels: [mc.level, rc.level], seed: planSeed(f, co?.id), clima: weatherOf(db, f), maxExt: max, isExt, prefer: (slots) => habitPrefer(usual, slots as never), stay: 0.05, second: true,
   });
   return { ...p, rival: rc.name, coach: { name: co?.name ?? 'Tu entrenador', tactics: co?.tactics ?? 60 }, before: mine.tactic.formation };
 }
 
+/* ---------------- tácticas guardadas ---------------- */
+export interface Preset { name: string; tactic: Tactic }
+export const MAX_PRESETS = 5;
+export function presets(db: Db): Preset[] {
+  try { return JSON.parse(getSetting(db, 'presets') ?? '[]') as Preset[]; } catch { return []; }
+}
+/** Guarda una táctica con nombre (si ya hay una que se llama así, la cambia). */
+export function savePreset(db: Db, name: string, tactic: Tactic): { ok: boolean; msg: string; list: Preset[] } {
+  const n = name.trim().slice(0, 18) || tactic.formation, list = presets(db), i = list.findIndex((p) => p.name.toLowerCase() === n.toLowerCase());
+  if (i < 0 && list.length >= MAX_PRESETS) return { ok: false, msg: `Puedes guardar ${MAX_PRESETS}. Borra alguna antes.`, list };
+  const { memo: _m, ...t } = tactic, item = { name: n, tactic: t as Tactic };
+  if (i < 0) list.push(item); else list[i] = item;
+  setSetting(db, 'presets', JSON.stringify(list));
+  return { ok: true, msg: i < 0 ? `«${n}» guardada.` : `«${n}» actualizada.`, list };
+}
+export function dropPreset(db: Db, name: string): Preset[] {
+  const list = presets(db).filter((p) => p.name !== name);
+  setSetting(db, 'presets', JSON.stringify(list));
+  return list;
+}
+
+/** Lluvia y nieve en los partidos (si se quita, siempre hace bueno). */
+export function setClima(db: Db, v: boolean) { setSetting(db, 'clima', v ? '1' : '0'); }
 export function setDelegate(db: Db, v: string) {
   setSetting(db, 'delegate', v);
 }

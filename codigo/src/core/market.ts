@@ -23,6 +23,8 @@ interface ClubLite {
   comp_id: number;
 }
 const club = (db: Db, id: number) => db.rows<ClubLite>('SELECT id, name, short, level, budget, wage_budget, comp_id FROM club WHERE id = ?', [id])[0]!;
+/** Rasgo «de un solo club». */
+const loyal = (p: PlayerRow) => /one club player/i.test(String((p as unknown as { styles?: string }).styles ?? ''));
 const uni = (db: Db) => db.rows<{ season: number; day: number; user_club_id: number | null }>('SELECT season, day, user_club_id FROM universe LIMIT 1')[0]!;
 export function wagesOf(db: Db, clubId: number): number {
   return Number(db.rows<{ w: number | null }>('SELECT SUM(wage) AS w FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [clubId])[0]!.w ?? 0);
@@ -68,6 +70,7 @@ export function interest(db: Db, p: PlayerRow, toClub: number): { ok: boolean; w
   if (lower) score -= 0.3;
   if (from && from.level > c.level + 4) score -= 0.2;
   if (isSurplus(p)) score += 0.28;
+  if (from && from.id !== toClub && loyal(p)) score -= 0.35;
   if (score >= 0.45) return { ok: true, why: '' };
   return { ok: false, why: lower ? 'No quiere bajar de categoría.' : 'Tu club no le parece un paso adelante.' };
 }
@@ -247,7 +250,7 @@ export function releasePlayer(db: Db, pid: number): string {
 
 export function renewDemand(db: Db, p: PlayerRow): number {
   const u = uni(db);
-  return Math.max(p.wage, Math.round(marketWage(p.ovr, u.season - p.birth_year, club(db, p.club_id!).level) * 1.05 / 5e3) * 5e3);
+  return Math.max(p.wage, Math.round(marketWage(p.ovr, u.season - p.birth_year, club(db, p.club_id!).level) * (loyal(p) ? 0.88 : 1.05) / 5e3) * 5e3);
 }
 export function renew(db: Db, pid: number, wage: number, years: number): OfferResult {
   const u = uni(db);

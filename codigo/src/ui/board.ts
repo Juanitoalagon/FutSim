@@ -7,7 +7,7 @@ import { flightAt, type Match } from '../core/engine';
 import { gkKitsOf, type Kit } from '../core/clubs';
 
 /** Encuadres: siguiendo el balón, campo entero, campo de pie y de cerca (repeticiones). */
-export type BoardCam = 'top' | 'topfull' | 'topup' | 'topzoom';
+export type BoardCam = `top${string}`;
 export const isBoard = (c: string): c is BoardCam => c.startsWith('top');
 /** `back`: unir la defensa (nunca, solo cuando te atacan, siempre). */
 export interface BoardShow { passes: boolean; runs?: boolean; back: 'no' | 'def' | 'si'; offside: boolean; allNames: boolean }
@@ -45,7 +45,10 @@ const FONT = "'Barlow Condensed', 'Arial Narrow', system-ui, sans-serif";
 
 export class BoardView {
   readonly is2d = true;
-  cam: string = 'top';
+  private vista = 'top';
+  /** Las cámaras que solo existen en 3D se ven aquí como la más parecida. */
+  get cam() { return this.vista; }
+  set cam(c: string) { this.vista = ['top', 'topfull', 'topup', 'topzoom', 'orbit'].includes(c) ? c : c === 'toplat' || c === 'topotra' || c === 'topcen' ? 'topfull' : 'top'; }
   labels = true;
   show: BoardShow = SHOW0;
   owner = -1;
@@ -174,7 +177,7 @@ export class BoardView {
     c.height = Math.ceil((PH + 2 * M) * k);
     const g = c.getContext('2d')!;
     const night = this.opts.night;
-    const [a, b, edge, floor] = night ? ['#2c7a3d', '#2f8443', '#256a35', '#20262b'] : ['#3b9147', '#419c4f', '#338040', '#6d7579'];
+    const [a, b, edge, floor] = night ? ['#2c7a3d', '#2f8443', '#256a35', '#20262b'] : ['#3b9147', '#419c4f', '#338040', '#6d7579'], tiempo = this.match.clima;
     let r = 7;
     const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
     // a partir de aquí se dibuja en metros, tumbado; de pie se gira
@@ -225,6 +228,9 @@ export class BoardView {
     g.fillRect(-E, -E, L + 2 * E, W + 2 * E);
     for (let i = 0; i < 20; i++) { g.fillStyle = i % 2 ? a : b; g.fillRect((i * L) / 20 - (i ? 0.02 : 1.6), -1.6, L / 20 + (i === 19 || !i ? 1.6 : 0.04), W + 3.2); }
     for (let i = 0; i < 2600; i++) { g.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)'; g.fillRect(rnd() * (L + 6) - 3, rnd() * (W + 6) - 3, 0.25 + rnd() * 1.1, 0.12 + rnd() * 0.3); }
+
+    if (tiempo === 'lluvia' || tiempo === 'diluvio') { g.fillStyle = tiempo === 'lluvia' ? 'rgba(10,34,40,0.16)' : 'rgba(10,30,40,0.26)'; g.fillRect(-E, -E, L + 2 * E, W + 2 * E); }
+    if (tiempo === 'nieve') { g.fillStyle = 'rgba(232,240,244,0.44)'; g.fillRect(-E, -E, L + 2 * E, W + 2 * E); for (let i = 0; i < 500; i++) { g.fillStyle = 'rgba(250,253,255,0.07)'; g.beginPath(); g.ellipse(rnd() * L, rnd() * W, 0.6 + rnd() * 2.2, 0.4 + rnd(), rnd() * 3, 0, 7); g.fill(); } }
 
     /* vallas de publicidad (marcas inventadas) y banquillos */
     const tone = [[H.kit.shirt, '#ffffff'], ['#f3f5f2', '#16202a'], ['#17324f', '#ffd64a'], ['#b0252c', '#ffffff'], ['#0f6b52', '#ffffff'], ['#f2c531', '#1b1d1f']];
@@ -399,6 +405,7 @@ export class BoardView {
     this.moveCamera(real, a);
     this.moveRefs(dt);
     this.paint(vis, a, n, dt, real);
+    this.cae(real);
     this.snap = false;
   }
 
@@ -458,6 +465,15 @@ export class BoardView {
 
   private radius() {
     return Math.max(7.5, Math.min(this.cam === 'topzoom' ? 16 : 14.5, this.s * 1.32));
+  }
+  private tC = 0;
+  /** Lluvia o nieve por encima de todo. */
+  private cae(real: number) {
+    const c = this.match.clima; if (c === 'sol' || c === 'nubes') return;
+    const g = this.g, w = this.w, h = this.h, t = (this.tC += real), n = Math.round((w * h) / (c === 'diluvio' ? 1500 : 2600)), f = (x: number) => x - Math.floor(x);
+    if (c === 'nieve') { g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); for (let i = 0; i < n * 0.7; i++) { const a = f(i * 0.6180339), b = f(i * 0.4142135), x = f(a + t * 0.02 + Math.sin(t + i) * 0.006) * w, y = f(b + t * (0.07 + a * 0.06)) * h, r = 0.8 + f(i * 0.7320508) * 1.3; g.moveTo(x + r, y); g.arc(x, y, r, 0, 7); } g.fill(); return; }
+    const l = c === 'diluvio' ? 15 : 10; g.strokeStyle = 'rgba(214,232,244,0.34)'; g.lineWidth = 1; g.beginPath();
+    for (let i = 0; i < n; i++) { const a = f(i * 0.6180339), b = f(i * 0.4142135), x = f(a + t * 0.16) * (w + 20) - 10, y = f(b + t * (1.5 + a * 0.5)) * (h + 30) - 15; g.moveTo(x, y); g.lineTo(x + l * 0.2, y + l); } g.stroke();
   }
   private moveCamera(dt: number, a: Frame) {
     const up = this.cam === 'topup', cam = this.cam === 'orbit' ? 'topfull' : this.cam;
@@ -597,9 +613,17 @@ export class BoardView {
     /* --- árbitros --- */
     this.refs.forEach((r, i) => {
       if (this.cam === 'orbit') return;
-      const x = X(r.x, r.y), y = Y(r.x, r.y), q = R * (i ? 0.45 : 0.56);
-      g.fillStyle = 'rgba(0,0,0,0.25)'; g.beginPath(); g.arc(x + 1.5, y + 2, q, 0, 7); g.fill();
-      g.fillStyle = '#17181c'; g.strokeStyle = '#f5df3a'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, q, 0, 7); g.fill(); g.stroke();
+      const x = X(r.x, r.y), y = Y(r.x, r.y), q = R * (i ? 0.58 : 0.74);
+      g.fillStyle = 'rgba(0,0,0,0.28)'; g.beginPath(); g.arc(x + 1.5, y + 2, q, 0, 7); g.fill();
+      const v = g.createLinearGradient(x, y - q, x, y + q); v.addColorStop(0, '#3a3f49'); v.addColorStop(1, '#0e1013');
+      g.fillStyle = v; g.strokeStyle = '#f5df3a'; g.lineWidth = Math.max(1.4, q * 0.17); g.beginPath(); g.arc(x, y, q, 0, 7); g.fill(); g.stroke();
+      if (!i) { // silbato
+        g.fillStyle = '#f5df3a'; g.beginPath(); g.arc(x - q * 0.12, y + q * 0.12, q * 0.34, 0, 7); g.fill(); g.fillRect(x - q * 0.12, y - q * 0.22, q * 0.62, q * 0.26);
+        g.fillStyle = '#17181c'; g.beginPath(); g.arc(x - q * 0.12, y + q * 0.12, q * 0.13, 0, 7); g.fill();
+      } else { // banderín a cuadros
+        const a = x - q * 0.42, b = y - q * 0.48, e = q * 0.4; g.strokeStyle = '#ffffff'; g.lineWidth = Math.max(1, q * 0.12); g.beginPath(); g.moveTo(a, b); g.lineTo(a, y + q * 0.6); g.stroke();
+        for (const [c, f] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) { g.fillStyle = (c + f) % 2 ? '#e2342b' : '#ffd21f'; g.fillRect(a + c * e, b + f * e * 0.8, e, e * 0.8); }
+      }
     });
 
     /* --- chapas: si se amontonan se apartan un poco para que se lean --- */
@@ -759,7 +783,7 @@ export class BoardView {
     g.beginPath();
     g.arc(x + d, y + d * 1.2, r * 0.98, 0, 7);
     g.fill();
-    g.fillStyle = '#ffffff';
+    g.fillStyle = this.match.clima === 'nieve' ? '#ff7a1c' : '#ffffff';
     g.strokeStyle = '#0c1210';
     g.lineWidth = 1.3;
     g.beginPath();

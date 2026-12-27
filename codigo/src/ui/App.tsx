@@ -10,6 +10,7 @@ import { LiveScreen } from './live';
 import { TacticsScreen } from './tactics';
 import { ClubScreen, CompetitionScreen, HomeScreen, MarketScreen, MatchScreen, PlayerScreen, SquadScreen } from './screens';
 import { AcademyScreen, CreateClub, FinanceScreen, TrainingScreen } from './career';
+import { StadiumHome } from './club';
 import { Icon, Loading, Shirt, Tabs, Toast, money, notifyChange, seasonLabel, setSticky, useData, usePersist, useSticky, type Nav } from './kit';
 import { HistoryScreen } from './world';
 import type { Kit } from '../core/clubs';
@@ -191,6 +192,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
   const [tab, setTab] = useSticky<TabKey>('tab', 'inicio');
   const [stack, setStack] = useState<Detail[]>([]);
   const [live, setLive] = useState<number | null>(null);
+  const [again, setAgain] = useState(0);
   const clubId = status.universe!.user_club_id!;
   const { data: home } = useData<{ club: { comp: number }; next: { id: number } | null; offers: number; unread: number; talks: unknown[]; euro: { comp: number } | null }>('home', {}, []);
   useEffect(() => { if (savedLive() && home && !home.next) clearLive(); }, [home]);
@@ -204,6 +206,8 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
     club: (id) => open({ kind: 'club', id }),
     back: () => setStack((s) => { goBack.current = scrolls.current[s.length - 1] ?? 0; return s.slice(0, -1); }),
     tab: (k) => {
+      // «Club» lleva siempre a su portada, también desde una de sus secciones
+      if (k === 'club') { setSticky('clubTab2', 'home'); setAgain((x) => x + 1); }
       setStack([]);
       setTab(k as TabKey);
     },
@@ -246,7 +250,7 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
             {tab === 'tactica' && <><h1>Táctica</h1><TacticsScreen openPlayer={nav.player} /></>}
             {tab === 'competicion' && <CompetitionScreen nav={nav} myComp={home?.club.comp ?? 1} myEuro={home?.euro?.comp ?? null} myId={clubId} />}
             {tab === 'mercado' && <><h1>Mercado</h1><MarketScreen nav={nav} /></>}
-            {tab === 'club' && <MyClub status={status} refresh={refresh} nav={nav} />}
+            {tab === 'club' && <MyClub key={again} status={status} refresh={refresh} nav={nav} />}
           </>
         )}
       </main>
@@ -262,13 +266,20 @@ function Game({ status, refresh }: { status: Status; refresh: () => void }) {
   );
 }
 
-type NewsItem = { id: number; kind: string; title: string; body: string; ref: number | null; date: string; unread: number };
+type NewsItem = { id: number; kind: string; title: string; body: string; ref: number | null; pid: number | null; date: string; unread: number };
+type ClubTab = 'home' | 'news' | 'hist' | 'train' | 'acad' | 'money' | 'coach' | 'data' | 'opts' | 'help';
+const CLUB_T: Record<Exclude<ClubTab, 'home'>, string> = { news: 'Bandeja', hist: 'Historia del club', train: 'Entrenamiento', acad: 'Cantera', money: 'Cuentas y entradas', coach: 'Entrenador', opts: 'Ajustes', data: 'Partida y datos', help: 'Ayuda' };
+/** Portada con el estadio y una tarjeta por sección; lo de la aplicación (ajustes, copia de la partida y ayuda), aparte y pequeño. */
 function MyClub({ status, refresh, nav }: { status: Status; refresh: () => void; nav: Nav }) {
-  const [tab, setTab] = useSticky<'news' | 'hist' | 'train' | 'acad' | 'money' | 'coach' | 'data' | 'opts' | 'help'>('clubTab', 'news');
-  return (
+  const [tab0, setTab] = useSticky<ClubTab>('clubTab2', 'home');
+  const tab = tab0 in CLUB_T ? tab0 : 'home';
+  const { data: home } = useData<{ club: { name: string; kit: Kit; budget: number }; unread: number; news: { title: string }[]; assistant: { name: string } | null }>('home', {}, []);
+  useBack(tab !== 'home', () => setTab('home'));
+  const go = (k: ClubTab) => { setTab(k); window.scrollTo(0, 0); };
+  if (tab !== 'home') return (
     <div>
-      <h1>Club</h1>
-      <Tabs value={tab} onChange={setTab} options={[['news', 'Bandeja'], ['hist', 'Histórico'], ['train', 'Entrenamiento'], ['acad', 'Cantera'], ['money', 'Economía'], ['coach', 'Entrenador'], ['opts', 'Ajustes'], ['data', 'Datos'], ['help', 'Ayuda']]} />
+      <button className="back" onClick={() => go('home')}>‹ Club</button>
+      <h1>{CLUB_T[tab]}</h1>
       {tab === 'news' && <News nav={nav} />}
       {tab === 'hist' && <HistoryScreen nav={nav} />}
       {tab === 'train' && <TrainingScreen nav={nav} />}
@@ -278,7 +289,23 @@ function MyClub({ status, refresh, nav }: { status: Status; refresh: () => void;
       {tab === 'opts' && <Options />}
       {tab === 'data' && <DataScreen status={status} refresh={refresh} />}
       {tab === 'help' && <Help />}
-      <button className="sec small-btn" onClick={() => nav.club(status.universe!.user_club_id!)}>Ver ficha del club</button>
+    </div>
+  );
+  if (!home) return <Loading />;
+  const Card = ({ k, icon, sub, badge }: { k: Exclude<ClubTab, 'home'>; icon: string; sub: string; badge?: number }) => <button className="ccard" onClick={() => go(k)}><i>{icon}</i><b>{CLUB_T[k]}{badge ? <em>{badge > 99 ? '99+' : badge}</em> : null}</b><small>{sub}</small></button>;
+  return (
+    <div className="clubhome">
+      <div className="ctop"><h1>{home.club.name}</h1><button className="linkbtn" onClick={() => nav.club(status.universe!.user_club_id!)}>Ver ficha</button></div>
+      <StadiumHome casa={[home.club.kit.shirt, home.club.kit.shirt2]} name={home.club.name} />
+      <div className="ccards">
+        <Card k="news" icon="📬" sub={home.unread && home.news[0] ? home.news[0].title : 'Nada nuevo'} badge={home.unread} />
+        <Card k="money" icon="💶" sub={`${money(home.club.budget)} en caja`} />
+        <Card k="acad" icon="🌱" sub="Juveniles, torneos y ojeadores" />
+        <Card k="train" icon="🏃" sub="Trabajo de la semana y cansancio" />
+        <Card k="coach" icon="🧢" sub={home.assistant?.name ?? 'Sin entrenador'} />
+        <Card k="hist" icon="🏆" sub="Títulos, récords y leyendas" />
+      </div>
+      <div className="cmini">{(['opts', 'data', 'help'] as const).map((k) => <button key={k} className="sec small-btn" onClick={() => go(k)}>{CLUB_T[k]}</button>)}</div>
     </div>
   );
 }
@@ -340,7 +367,7 @@ function News({ nav }: { nav: Nav }) {
   return (
     <ul className="plain news">
       {data.map((n) => (
-        <li key={n.id} className={`${n.ref ? 'tap' : ''} ${n.unread ? 'unread' : ''}`} onClick={() => n.ref && nav.match(n.ref)}>
+        <li key={n.id} className={`${n.ref || n.pid ? 'tap' : ''} ${n.unread ? 'unread' : ''}`} onClick={() => (n.ref ? nav.match(n.ref) : n.pid && nav.player(n.pid))}>
           <div className="small muted">{n.date}</div>
           <b>{n.title}</b>
           {n.body && <div className="small">{n.body}</div>}
@@ -351,7 +378,7 @@ function News({ nav }: { nav: Nav }) {
 }
 
 function Options() {
-  const { data } = useData<{ delegate: string; assistant: { name: string; quality: number } | null }>('home', {}, []);
+  const { data } = useData<{ delegate: string; clima: boolean; assistant: { name: string; quality: number } | null }>('home', {}, []);
   const [theme, setTheme] = usePersist<'auto' | 'dark' | 'light'>('theme', 'auto');
   const [msg, setMsg] = useState<string | null>(null);
   if (!data) return <Loading />;
@@ -366,6 +393,9 @@ function Options() {
           </button>
         ))}
       </div>
+      <h3>Tiempo atmosférico</h3>
+      <p className="small muted">Lluvia y nieve según el mes y la ciudad. Cambian cómo se juega.</p>
+      <Tabs value={data.clima ? 'si' : 'no'} onChange={async (v) => { await call('setClima', { v: v === 'si' }); notifyChange(); }} small options={[['si', 'Lluvia y nieve'], ['no', 'Siempre bueno']]} />
       <h3>Tema</h3>
       <Tabs value={theme} onChange={setTheme} small options={[['auto', 'Automático'], ['dark', 'Oscuro'], ['light', 'Claro']]} />
       <Toast text={msg} />
@@ -586,29 +616,35 @@ function Help() {
       <p className="muted">Versión {APP_VERSION}</p>
       <h3>Cómo se juega</h3>
       <p><b>Inicio › Continuar</b> avanza el calendario hasta tu siguiente partido. Ese día eliges <b>Jugar en directo</b> o <b>Simular</b>.</p>
-      <p><b>El campo</b>: cada chapa lleva su número y un pico que indica hacia dónde mira. Línea blanca: el pase y adónde va; amarilla: un tiro; flecha discontinua: un desmarque. Si un pase va a alguien adelantado, se marca la línea del fuera de juego. En el engranaje eliges cámara y qué ayudas quieres ver.</p>
+      <p><b>El campo</b>: muñecos en 3D con el dorsal en la espalda, o chapas vistas desde arriba (se cambia en el engranaje del partido). El aro amarillo marca quién lleva el balón. Línea blanca: el pase y adónde va; amarilla: un tiro; flecha discontinua: un desmarque. Si un pase va a alguien adelantado, se marca la línea del fuera de juego. En el engranaje eliges qué ayudas quieres ver.</p>
+      <p><b>Cámaras</b>: el botón de abajo a la derecha del campo. En «Libre», arrastra para girar y pellizca para acercar; con un toque se pausa igual. Si los jugadores te parecen pequeños, en el engranaje puedes ponerlos grandes.</p>
+      <p><b>Lluvia y nieve</b>: dependen del mes y de la ciudad, y salen en Inicio antes del partido. Con agua se controla peor; con lluvia fuerte o nieve, el pase en corto falla, se corre menos y se cansan antes, así que conviene jugar más en largo.</p>
       <p><b>Directo</b>: ves las jugadas que importan, desde el robo o el saque hasta que se resuelven, y entre una y otra lees lo que ha pasado. A x1 dura unos 5 minutos (en el engranaje: 3, 5, 8, 12 o el partido entero). x2 enseña lo mismo, más rápido. Debajo del campo quedan las repeticiones de los goles y de las ocasiones claras. Toca el campo para pausar. Si sales a medias, se guarda y puedes retomarlo.</p>
       <p><b>Equipo</b> (durante el partido): cambia el dibujo, mueve jugadores, ajusta su rol y haz sustituciones. Toca a uno y luego adónde va, o arrástralo. Nada se aplica hasta que pulsas el botón de abajo. La pastilla de la izquierda es la nota de hoy, y arriba tienes lo que haría tu entrenador.</p>
       <p><b>Cambios</b>: solo se hacen con el juego parado. Si pides uno con el balón en juego, sale un aviso arriba y entra en la siguiente parada; tócalo para anularlo.</p>
       <p><b>El rival</b>: en la pestaña Rival ves su dibujo, sus notas y lo que ha tocado. Tu entrenador responde a sus cambios. Tú decides cuánto hace él: Todo, solo los cambios de jugadores (y te aconseja la táctica encima del campo) o Nada.</p>
-      <p><b>Planes rápidos</b>: el botón Plan del partido cambia de golpe a Ataque, Todo al ataque, Contragolpe, Defensivo o Autobús. «Mi plan» vuelve a lo que preparaste. En Táctica eliges además la <b>forma con balón y sin él</b>: en amarillo, los que se mueven de su sitio.</p>
+      <p><b>Planes rápidos</b>: el botón Plan del partido cambia de golpe a Ataque, Todo al ataque, Contragolpe, Defensivo, Autobús, Posesión, Presión total, Por las bandas, Por dentro, Balón largo o Dormir el partido. «Mi plan» vuelve a lo que preparaste. En Táctica eliges además la <b>forma con balón y sin él</b>: en amarillo, los que se mueven de su sitio.</p>
       <p><b>Regates y paredes</b>: cuando alguien se va de su par, sale el nombre del regate encima de su chapa. Los más difíciles (bicicleta, ruleta) solo los intentan los de tres o cuatro filigranas o más. Con la barra Regate decides cuánto se encara.</p>
       <p><b>Marcaje al hombre y dos contra uno</b>: los decide tu entrenador. El primero, si el rival tiene a uno muy por encima del resto; el segundo, si alguien se va una y otra vez de su par. Se avisa durante el partido, y en Táctica › Defensa puedes apagarlos. Un hilo amarillo une al marcador con su hombre.</p>
       <p><b>Pierna y efecto</b>: con la buena se tira y se centra mejor. Un zurdo por la derecha se mete hacia dentro y busca el palo largo con rosca; un diestro por la derecha centra mejor. En Balón parado hay lanzadores para cada lado.</p>
-      <p><b>Táctica</b>: arrastra a los jugadores para cambiarlos de sitio. Al tocar a uno, cada zona del campo muestra su media allí con el rol en el que más rinde. No es lo mismo un lateral defensivo (puede cerrar de central) que uno ofensivo (casi extremo): cada rol tiene su media y cambia cómo se mueve en el partido.</p>
+      <p><b>Táctica</b>: arrastra a los jugadores para cambiarlos de sitio. Al tocar a uno, cada zona del campo muestra su media allí con el rol en el que más rinde. No es lo mismo un lateral defensivo (puede cerrar de central) que uno ofensivo (casi extremo): cada rol tiene su media y cambia cómo se mueve en el partido. Un <b>+</b> o un ▲ señala el rol que le va especialmente bien: ahí rinde hasta 4 puntos por encima de su media. Su precio sale siempre de la media.</p>
       <p><b>Preparar el partido</b>: en Inicio o en Táctica, pulsa <b>Plan del entrenador</b>. Estudia al rival, te dice por dónde hacerle daño y ajusta dibujo, once e instrucciones; luego puedes retocarlo. Cuanta más táctica tiene tu entrenador, más cosas ve y mejor las mide (los rivales hacen lo mismo contigo). El recuadro <b>Encaje</b> te dice en todo momento cómo le va tu táctica a ese rival y por qué, y cambia al mover las barras. Ninguna orden es buena siempre: depende de a quién tengas delante.</p>
+      <p><b>Tácticas guardadas</b>: en Táctica, «Guardar esta táctica». Durante el partido están en el botón Plan, junto a <b>Quién sube y quién baja</b>.</p>
+      <p><b>Rasgos</b>: toca «Qué hacen» en la ficha para ver el efecto de cada uno. Los que llevan «+» valen casi el doble.</p>
       <p><b>Cansancio</b>: se acumula con los minutos y baja con el descanso. Por encima de «Cargado» se rinde menos y hay más lesiones, así que toca rotar. En automático entrena fuerte quien no juega y suave quien juega mucho. En Club › Entrenamiento ves cómo está cada uno y eliges el trabajo de la semana.</p>
       <p><b>Progresar</b>: los jóvenes crecen con los minutos, y a cualquiera le sube o le baja la media según rinda. Puedes ponerle a cada uno un plan propio (velocidad, tiro, un puesto nuevo…) desde su ficha. En Plantilla, ▲ marca lo que ha subido este año. Los <b>estilos de juego</b> también se aprenden: haciendo mucho lo suyo en los partidos o entrenándolo.</p>
       <p><b>Cantera</b>: en Club › Cantera. Llegan juveniles cada verano; súbelos al primer equipo cuando quieras, o cédelos para que jueguen. Cada cinco semanas hay un torneo de fútbol 7 donde crecen, y en Fichar puedes traer chavales de otros equipos.</p>
+      <p><b>Ojeadores</b>: en Club › Cantera › Ojeadores mandas a uno a la región que quieras, a por un puesto o un estilo concretos. Vuelve a las pocas semanas con un informe; si no fichas a nadie, caduca a los dos meses.</p>
+      <p><b>El estadio</b>: en la portada de Club, toca cada icono para ampliarlo o mejorar la tienda, los bares, los accesos, la ciudad deportiva, la cantera o los ojeadores. Gíralo con el dedo y acércalo con dos.</p>
       <p><b>Economía</b>: taquilla, televisión y patrocinio entran en caja, y de ahí salen sueldos, fichajes y obras. El precio de la entrada se ajusta solo en cada partido (o lo pones tú). Puedes ampliar el estadio y mejorar las instalaciones.</p>
       <p><b>Acaban contrato</b>: desde el 1 de enero puedes firmar gratis para julio a quien acabe contrato (Mercado › Buscar › Acaban contrato). Ojo: también pueden llevarse a los tuyos. Los que tienen 💲 están en venta y salen más baratos.</p>
       <p><b>Seguimiento</b>: con la estrella ☆ de su ficha sigues a un jugador y te avisamos de lo que le pase.</p>
-      <p><b>¿Real o inventado?</b> Los jugadores con cara dibujada los ha creado el juego (cantera, juveniles, relleno). Los que no llevan cara vienen de tu archivo de plantillas.</p>
+      <p><b>¿Real o inventado?</b> Los jugadores con cara dibujada los ha creado el juego (cantera, juveniles, relleno). Los que no llevan cara vienen de tu archivo de plantillas; en el 3D, el aspecto de todos es inventado.</p>
       <p><b>Negociar</b>: escribe la cantidad que quieras. Si te acercas, bajan lo que piden; si te pasas ofreciendo poco, se cansan y rompen. Con las ofertas por los tuyos puedes pedir más.</p>
       <p><b>Mercado</b>: en <b>Recomendados</b> puedes elegir puesto y estilo de juego; si no, salen los puestos que peor tienes cubiertos y a quién podrías traer. Se abre en verano (hasta el 1 de septiembre) y en enero. Las ofertas por tus jugadores llegan a Mercado › Ofertas. En España, como mucho 3 extracomunitarios en el once. Desde la ficha de un jugador también puedes <b>cederlo</b> hasta final de temporada (elige un club donde juegue: así crece) o <b>pedir cedido</b> a un joven o suplente de otro equipo.</p>
       <p><b>Europa</b>: Champions, Europa League y Conference con el formato actual (36 equipos en una sola liga, play-off y eliminatorias a ida y vuelta). Te clasificas por tu puesto en liga, por ganar la Copa o por ganar un título europeo. Está en Competición › Europa.</p>
       <p><b>Copas</b>: se cobra por cada ronda de Copa que pasas. Los dos primeros de la liga y los dos finalistas de Copa juegan la Supercopa de España en enero. Quien gana la Champions juega en diciembre la <b>Intercontinental</b>, y cada cuatro años (2029, 2033…) hay <b>Mundial de Clubes</b> con 32 equipos en junio. Está en Competición › Copas.</p>
-      <p><b>Más ligas y jugadores</b>: en Club › Datos puedes añadir a tu partida el archivo adicional, con Portugal, Championship, Turquía, la MLS, los demás clubes europeos, las figuras de otros países, conocidos que están sin equipo y los jugadores de Primera Federación. Tu equipo y lo ya jugado no cambian.</p>
+      <p><b>Más ligas y jugadores</b>: en Club › Partida y datos puedes añadir a tu partida el archivo adicional, con Portugal, Championship, Turquía, la MLS, los demás clubes europeos, las figuras de otros países, conocidos que están sin equipo y los jugadores de Primera Federación. Tu equipo y lo ya jugado no cambian.</p>
       <p><b>Selecciones</b>: en los parones (septiembre-octubre, noviembre y marzo) no hay liga y los internacionales se van; vuelven más cansados. En junio hay torneo: un año Eurocopa y Copa América, dos años después el Mundial. Todo está en Competición › Selecciones, y lo de cada jugador, en su ficha › Partidos.</p>
       <p><b>Histórico</b>: en Club, con los títulos, los máximos goleadores, los récords y cada temporada.</p>
       <p><b>Dorsales</b>: se cambian en la ficha de cada jugador. Cada verano se reparten solos los que han quedado libres (se apaga en Plantilla).</p>

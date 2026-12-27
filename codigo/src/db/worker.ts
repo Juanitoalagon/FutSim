@@ -141,7 +141,7 @@ async function init(): Promise<Status> {
     fix201();
     await upgrade21();
     await upgradeTo23();
-    await upgradeTo24();
+    await upgradeTo24(); await upgradeTo25(); await upgradeTo26();
     void navigator.storage?.persist?.().catch(() => {});
   }
   return status();
@@ -211,6 +211,30 @@ async function upgradeTo23() {
     transaction(db, () => { upgrade23(db, sq); setSetting(db, 'v23', '1'); });
     await flushIdb();
   } catch (e) { console.warn('paso a la 2.3', e); }
+}
+/** Partidas de antes de la 2.6: igual, solo el aviso. */
+async function upgradeTo26() {
+  const u = getUniverse(db);
+  if (!u?.user_club_id || getSetting(db, 'v26')) return;
+  try {
+    transaction(db, () => {
+      addNews(db, 'club', 'Novedades de la versión 2.6', 'Jugadores a escala real, once cámaras para ver el partido, lluvia y nieve que cambian el juego, el doble de formaciones, seis planes rápidos nuevos y media que sube en el rol que mejor le va a cada uno.');
+      setSetting(db, 'v26', '1');
+    });
+    await flushIdb();
+  } catch { /* la partida sigue igual */ }
+}
+/** Partidas de antes de la 2.5: no cambia nada de lo jugado, solo se cuenta lo nuevo. */
+async function upgradeTo25() {
+  const u = getUniverse(db);
+  if (!u?.user_club_id || getSetting(db, 'v25')) return;
+  try {
+    transaction(db, () => {
+      addNews(db, 'club', 'Novedades de la versión 2.5', 'Partidos en 3D, estadio del club en 3D con tienda, bares y accesos, ojeadores por el mundo, tácticas guardadas, gente interesada en venir y un entrenador que cambia de dibujo, usa los cambios y reacciona.');
+      setSetting(db, 'v25', '1');
+    });
+    await flushIdb();
+  } catch { /* la partida sigue igual */ }
 }
 /** Partidas de antes de la 2.4: clubes de otros continentes, Intercontinental y Mundial de Clubes. */
 async function upgradeTo24() {
@@ -345,6 +369,7 @@ const ops: Record<string, (a: any) => unknown> = {
     setSetting(db, 'v20', '1');
     setSetting(db, 'v21', '1');
     setSetting(db, 'v23', '1');
+    setSetting(db, 'v25', '1');
     return status();
   },
   clubs: () => Q.clubList(db),
@@ -399,10 +424,15 @@ const ops: Record<string, (a: any) => unknown> = {
   setEffort: (a: { pid: number; v: C.Effort | null }) => C.setEffort(db, a.pid, a.v),
   youthTargets: (a: { pos?: string }) => { if (a?.pos !== undefined) setSetting(db, 'youthpos', a.pos); return Q.youthTargets(db); },
   signYouth: (a: { name: string }) => Y.signYouth(db, a.name),
+  scouts: () => Q.scouts(db),
+  sendScout: (a: { region: string; pos: string; role: string }) => Y.sendScout(db, a.region, a.pos, a.role),
+  interested: () => Q.interested(db),
   setF7Call: (a: { ids: number[] | null }) => Y.setF7Call(db, a.ids),
   upgradeFacility: (a: { k: C.Facility }) => F.upgradeFacility(db, a.k),
   expandStadium: () => F.expandStadium(db),
   coachPlan: () => G.coachPlan(db),
+  savePreset: (a: { name: string; tactic: Tactic }) => G.savePreset(db, a.name, a.tactic),
+  dropPreset: (a: { name: string }) => G.dropPreset(db, a.name),
   createClub: (a: NewClub) => createClub(db, a),
   news: () => Q.news(db),
   search: (a: Parameters<typeof Q.searchPlayers>[1]) => Q.searchPlayers(db, a),
@@ -417,6 +447,7 @@ const ops: Record<string, (a: any) => unknown> = {
   renew: (a: { pid: number; wage: number; years: number }) => M.renew(db, a.pid, a.wage, a.years),
   setListed: (a: { pid: number; listed: boolean }) => M.setListed(db, a.pid, a.listed),
   setDelegate: (a: { v: string }) => G.setDelegate(db, a.v),
+  setClima: (a: { v: boolean }) => G.setClima(db, a.v),
   nextSeason: () => G.nextSeason(db),
   importPreview: (a: { text: string }) => importPlayers(db, parseImportFile(a.text), true),
   importApply: (a: { text: string }) => importPlayers(db, parseImportFile(a.text), false),
@@ -433,7 +464,7 @@ const ops: Record<string, (a: any) => unknown> = {
     fix201();
     await upgrade21();
     await upgradeTo23();
-    await upgradeTo24();
+    await upgradeTo24(); await upgradeTo25(); await upgradeTo26();
     return status();
   },
   deleteSlot: async (a: { id: string }) => {
@@ -473,6 +504,7 @@ const ops: Record<string, (a: any) => unknown> = {
     setSetting(db, 'v20', '1');
     setSetting(db, 'v21', '1');
     setSetting(db, 'v23', '1');
+    setSetting(db, 'v25', '1');
     return { ...r, status: status() };
   },
   extraInfo: async () => { const x = await loadExtra(); return x ? { clubs: x.clubs.length, players: x.players.length, third: x.third?.reduce((t, c) => t + c.players.length, 0) ?? 0, done: getSetting(db, 'extra') } : null; },
@@ -509,7 +541,7 @@ const ops: Record<string, (a: any) => unknown> = {
     fix201();
     await upgrade21();
     await upgradeTo23();
-    await upgradeTo24();
+    await upgradeTo24(); await upgradeTo25(); await upgradeTo26();
     return status();
   },
   wipe: () => {
@@ -519,7 +551,7 @@ const ops: Record<string, (a: any) => unknown> = {
   },
 };
 
-const WRITES = new Set(['newGame', 'chooseClub', 'advance', 'simulateMine', 'saveLive', 'saveTactic', 'buy', 'acceptOffer', 'release', 'renew', 'setListed', 'setDelegate', 'nextSeason', 'importApply', 'createReal', 'hireCoach', 'news', 'wipe', 'loanOut', 'loanIn', 'useOption', 'recallLoan', 'preSign', 'toggleWatch', 'academy', 'promote', 'dropProspect', 'setTraining', 'setPlayerTrain', 'decide', 'setTicket', 'setTicketAuto', 'counterOffer', 'setNoSell', 'setEffort', 'youthTargets', 'signYouth', 'setF7Call', 'upgradeFacility', 'expandStadium', 'createClub', 'finance', 'setShirt', 'tidyShirts', 'setShirtsAuto', 'addExtra']);
+const WRITES = new Set(['newGame', 'chooseClub', 'advance', 'simulateMine', 'saveLive', 'saveTactic', 'savePreset', 'dropPreset', 'sendScout', 'buy', 'acceptOffer', 'release', 'renew', 'setListed', 'setDelegate', 'setClima', 'nextSeason', 'importApply', 'createReal', 'hireCoach', 'news', 'wipe', 'loanOut', 'loanIn', 'useOption', 'recallLoan', 'preSign', 'toggleWatch', 'academy', 'promote', 'dropProspect', 'setTraining', 'setPlayerTrain', 'decide', 'setTicket', 'setTicketAuto', 'counterOffer', 'setNoSell', 'setEffort', 'youthTargets', 'signYouth', 'setF7Call', 'upgradeFacility', 'expandStadium', 'createClub', 'finance', 'setShirt', 'tidyShirts', 'setShirtsAuto', 'addExtra']);
 
 /* Las operaciones van de una en una: mientras se juega una jornada, lo demás espera su turno. */
 let queue: Promise<void> = Promise.resolve();

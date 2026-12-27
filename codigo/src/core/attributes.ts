@@ -90,7 +90,7 @@ export const POS_LINE: Record<Pos, 0 | 1 | 2 | 3> = {
   GK: 0, CB: 1, LB: 1, RB: 1, LWB: 1, RWB: 1, CDM: 2, CM: 2, LM: 2, RM: 2, CAM: 2, LW: 3, RW: 3, ST: 3, CF: 3,
 };
 export const POS_ORDER: Record<Pos, number> = {
-  GK: 0, RB: 1, RWB: 2, CB: 3, LB: 4, LWB: 5, CDM: 6, CM: 7, RM: 8, LM: 9, CAM: 10, RW: 11, LW: 12, CF: 13, ST: 14,
+  GK: 0, LB: 1, LWB: 2, CB: 3, RB: 4, RWB: 5, CDM: 6, CM: 7, LM: 8, RM: 9, CAM: 10, LW: 11, RW: 12, CF: 13, ST: 14,
 };
 
 type W = Partial<Record<AttrKey, number>>;

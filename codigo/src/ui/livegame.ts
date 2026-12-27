@@ -21,6 +21,9 @@ export interface PitchView {
   push(): void;
   render(n: number, dt: number, real?: number): void;
   snapCamera(): void;
+  /** Cámaras que ofrece en las repeticiones y si se acaba de girar con el dedo. */
+  readonly repes?: string[];
+  movido?: boolean;
 }
 export type Speed = 1 | 2 | 4 | 8;
 /** Lo que hace solo tu entrenador durante el partido. */
@@ -355,7 +358,7 @@ export class LiveGame {
   replayCam = 'topzoom';
   nextReplayCam() {
     if (!this.replay || !this.view) return;
-    const order = ['topzoom', 'top', 'topfull'];
+    const order = this.view.repes ?? ['topzoom', 'top', 'topfull'];
     this.replayCam = order[(order.indexOf(this.replayCam) + 1) % order.length]!;
     this.view.cam = this.replayCam;
     this.view.snapCamera();

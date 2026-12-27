@@ -2,7 +2,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../db/client';
 import type { Kit } from '../core/clubs';
-import { POS_ES, type Pos } from '../core/attributes';
+import { POS_ES, POS_ORDER, type Pos } from '../core/attributes';
 import { COUNTRY_ES } from '../core/names';
 import { useBack } from './back';
 
@@ -209,6 +209,11 @@ export function Ovr({ v, big }: { v: number; big?: boolean }) {
   const c = v >= 85 ? 'o4' : v >= 78 ? 'o3' : v >= 70 ? 'o2' : v >= 62 ? 'o1' : 'o0';
   return <span className={`ovr ${c} ${big ? 'big' : ''}`}>{Math.round(v)}</span>;
 }
+/** Lo que da en un rol: su media de siempre y, si ese rol le va especialmente bien, lo que sube. */
+export function RoleOvr({ v, ovr }: { v: number; ovr: number }) {
+  const up = Math.round(v) - Math.round(ovr);
+  return up > 0 ? <span className="rolup"><Ovr v={ovr} /><em>+{up}</em></span> : <Ovr v={v} />;
+}
 export function PosTag({ p }: { p: string }) {
   const line = ['GK'].includes(p) ? 'gk' : ['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(p) ? 'df' : ['CDM', 'CM', 'LM', 'RM', 'CAM'].includes(p) ? 'md' : 'fw';
   return <span className={`postag ${line}`}>{posEs(p)}</span>;
@@ -299,6 +304,7 @@ const ICONS: Record<string, string> = {
   club: 'M12 3 5 5.5V11c0 4.8 3 7.8 7 10 4-2.2 7-5.2 7-10V5.5zM12 8l1.2 2.4 2.6.4-1.9 1.9.5 2.6-2.4-1.3-2.4 1.3.5-2.6-1.9-1.9 2.6-.4z',
   play: 'M8 5v14l11-7z', pause: 'M8 5v14M16 5v14', swap: 'M7 20V5M3.5 8.5 7 5l3.5 3.5M17 4v15M13.500 15.500 17 19l3.500-3.500',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.800a2.200 2.200 0 1 1 0 4.400 2.200 2.200 0 0 1 0-4.400M9 14.800a2.200 2.200 0 1 1 0 4.400 2.200 2.200 0 0 1 0-4.400',
+  cam: 'M3 7.500h11v9H3zM14 11l6-3.500v9L14 13z',
   full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   sound: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15 9a4 4 0 0 1 0 6M17.500 6.500a7.500 7.500 0 0 1 0 11', mute: 'M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5',
   save: 'M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6', down: 'M12 4v11M7.500 11 12 15.500 16.500 11M5 20h14', share: 'M12 15V4M8 7.500 12 4l4 3.500M6 11H5v9h14v-9h-1', check: 'M5 12.500 10 17.500 19.500 7',
@@ -306,3 +312,7 @@ const ICONS: Record<string, string> = {
 export function Icon({ n, size = 22 }: { n: keyof typeof ICONS | string; size?: number }) {
   return <svg className={`icon i-${n}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={ICONS[n] ?? ''} /></svg>;
 }
+
+export const EV_ICON: Record<string, string> = { goal: '⚽', shot_saved: '🧤', save_big: '🧤', shot_wide: '↗', shot_blocked: '⛔', post: '🥅', corner: '⛳', yellow: '🟨', red: '🟥', sub: '🔁', offside: '🚩', injury: '🚑', half: '⏸', full: '🏁', penalty: '❗', pen_miss: '✖', freekick: '🎯', tactic: '📋', kickoff: '▶', info: 'ℹ', foul: '·', chance: '!', skill: '✨' };
+/** De portero a delantero: para ordenar por puesto en todas las tablas. */
+export const posRank = (p: string): number => POS_ORDER[p as keyof typeof POS_ORDER] ?? 20;

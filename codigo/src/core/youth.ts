@@ -8,6 +8,8 @@ import { type Prospect, clubNat, facility } from './career';
 import { book } from './finance';
 import type { Universe } from './season';
 import { shortName } from './world';
+import { roleRating, rolesFor } from './tactics';
+import { COUNTRY_ES } from './names';
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 const uni = (db: Db) => db.rows<Universe>('SELECT * FROM universe LIMIT 1')[0]!;
@@ -167,17 +169,19 @@ export function youthMarket(db: Db): YouthTarget[] {
     }
     setSetting(db, 'youthlist', JSON.stringify({ k: key, l: list }));
   }
-  return list.map(({ g, fee, from }, i) => {
-    const w = Math.max(3, 9 - sc * 1.1), sh = (((g.face * 2654435761) >>> 0) / 2 ** 32 - 0.5) * w * 0.8;
-    return { id: i, name: g.name, short: shortName(g.name), pos: g.positions[0]!, positions: g.positions, age: u.season - g.birth_year, ovr: g.ovr, lo: Math.max(g.ovr, Math.round(g.pot + sh - w / 1.8)), hi: Math.min(95, Math.round(g.pot + sh + w / 1.8)), fee, from, nat: g.nationality, face: g.face, height: Math.round(g.height), foot: g.foot };
-  });
+  return list.map((k, i) => seen(u, sc, k, i));
+}
+/** Lo que se sabe de él: cuanto mejores los ojeadores, más estrecha la horquilla de su potencial. */
+function seen(u: Universe, sc: number, { g, fee, from }: Kept, i: number): YouthTarget {
+  const w = Math.max(3, 9 - sc * 1.1), sh = (((g.face * 2654435761) >>> 0) / 2 ** 32 - 0.5) * w * 0.8;
+  return { id: i, name: g.name, short: shortName(g.name), pos: g.positions[0]!, positions: g.positions, age: u.season - g.birth_year, ovr: g.ovr, lo: Math.max(g.ovr, Math.round(g.pot + sh - w / 1.8)), hi: Math.min(95, Math.round(g.pot + sh + w / 1.8)), fee, from, nat: g.nationality, face: g.face, height: Math.round(g.height), foot: g.foot };
 }
 export const ACADEMY_MAX = 22;
 export function signYouth(db: Db, name: string): { ok: boolean; msg: string } {
   const u = uni(db), me = u.user_club_id!;
-  const old = JSON.parse(getSetting(db, 'youthlist') ?? 'null') as { k: string; l: Kept[] } | null;
-  const it = old?.l.find((x) => x.g.name === name);
-  if (!old || !it) return { ok: false, msg: 'Ese chaval ya no está disponible.' };
+  const old = JSON.parse(getSetting(db, 'youthlist') ?? 'null') as { k: string; l: Kept[] } | null, tl = trips(db);
+  const it = old?.l.find((x) => x.g.name === name) ?? tl.flatMap((x) => x.list ?? []).find((x) => x.g.name === name);
+  if (!it) return { ok: false, msg: 'Ese chaval ya no está disponible.' };
   const c = db.rows<{ budget: number }>('SELECT budget FROM club WHERE id = ?', [me])[0]!;
   if (it.fee > c.budget) return { ok: false, msg: 'No te llega el dinero.' };
   if (Number(db.rows<{ n: number }>('SELECT COUNT(*) AS n FROM prospect')[0]!.n) >= ACADEMY_MAX) return { ok: false, msg: `La cantera está llena (${ACADEMY_MAX}). Sube o deja marchar a alguno.` };
@@ -185,9 +189,86 @@ export function signYouth(db: Db, name: string): { ok: boolean; msg: string } {
     addProspect(db, it.g, u.season);
     db.exec('UPDATE club SET budget = budget - ? WHERE id = ?', [it.fee, me]);
     book(db, 'cantera', -it.fee, shortName(it.g.name));
-    old.l = old.l.filter((x) => x !== it);
-    setSetting(db, 'youthlist', JSON.stringify(old));
+    if (old?.l.includes(it)) { old.l = old.l.filter((x) => x !== it); setSetting(db, 'youthlist', JSON.stringify(old)); }
+    else { for (const x of tl) if (x.list) x.list = x.list.filter((y) => y !== it); saveTrips(db, tl.filter((x) => !x.list || x.list.length)); }
     addNews(db, 'cantera', `${it.g.name} llega a la cantera`, `${u.season - it.g.birth_year} años, del ${it.from}.`);
   });
   return { ok: true, msg: `${shortName(it.g.name)} ya es de tu cantera.` };
+}
+
+/* ---------------- ojeadores de viaje ---------------- */
+export interface Region { k: string; name: string; what: string; nats: string[]; weeks: number; cost: number; up: number }
+/** Dónde se puede mirar: lo lejano tarda más y cuesta más; a cambio hay más donde elegir. */
+export const REGIONS: Region[] = [
+  { k: 'casa', name: 'Tu país', what: 'Cerca y barato. No ocupan plaza de extranjero.', nats: [], weeks: 3, cost: 1, up: 0 },
+  { k: 'iberia', name: 'Portugal', what: 'Buenas escuelas y jugadores muy hechos.', nats: ['PT'], weeks: 3, cost: 1.4, up: 0.6 },
+  { k: 'francia', name: 'Francia y Bélgica', what: 'De lo mejor del mundo, y los clubes lo saben: salen caros.', nats: ['FR', 'FR', 'BE'], weeks: 4, cost: 2.4, up: 1.6 },
+  { k: 'centro', name: 'Alemania y Países Bajos', what: 'Bien formados y con buen pie.', nats: ['DE', 'NL', 'NL', 'AT', 'CH'], weeks: 4, cost: 2, up: 1 },
+  { k: 'italia', name: 'Italia', what: 'Escuela de porteros y defensas.', nats: ['IT'], weeks: 4, cost: 1.8, up: 0.8 },
+  { k: 'islas', name: 'Islas Británicas', what: 'Ritmo y juego aéreo.', nats: ['GB', 'GB', 'IE'], weeks: 4, cost: 2.4, up: 1.1 },
+  { k: 'norte', name: 'Países nórdicos', what: 'Poco vistos y a buen precio.', nats: ['DK', 'SE', 'NO', 'FI', 'IS'], weeks: 4, cost: 1.6, up: 0.6 },
+  { k: 'este', name: 'Europa del Este y Balcanes', what: 'Técnicos y con carácter, baratos.', nats: ['HR', 'RS', 'PL', 'CZ', 'UA', 'RO', 'SI', 'BA', 'HU'], weeks: 5, cost: 1.5, up: 0.7 },
+  { k: 'brasil', name: 'Brasil', what: 'Regate y descaro por todas partes. Ocupan plaza de extracomunitario.', nats: ['BR'], weeks: 6, cost: 3, up: 2.2 },
+  { k: 'plata', name: 'Argentina y Uruguay', what: 'Competitivos desde niños. Extracomunitarios.', nats: ['AR', 'AR', 'UY'], weeks: 6, cost: 2.7, up: 1.8 },
+  { k: 'andes', name: 'Colombia, Ecuador y Venezuela', what: 'Potencia y velocidad, menos vistos.', nats: ['CO', 'EC', 'VE', 'PY'], weeks: 6, cost: 2, up: 1.2 },
+  { k: 'africaO', name: 'África occidental', what: 'Mucho talento sin descubrir. El que más arriba puede llegar, y el más difícil de medir.', nats: ['SN', 'CI', 'ML', 'GN', 'NG', 'GH', 'CM'], weeks: 7, cost: 1.9, up: 2 },
+  { k: 'magreb', name: 'Marruecos y Argelia', what: 'Cerca y con muy buena técnica.', nats: ['MA', 'MA', 'DZ'], weeks: 4, cost: 1.5, up: 1.1 },
+  { k: 'asia', name: 'Japón y Corea', what: 'Disciplinados y con los dos pies. Un mercado poco visto.', nats: ['JP', 'JP', 'KR'], weeks: 7, cost: 2.4, up: 0.9 },
+  { k: 'mexico', name: 'México', what: 'Fichajes con experiencia pronto.', nats: ['MX'], weeks: 6, cost: 2, up: 0.8 },
+];
+export interface Trip { id: number; region: string; pos: string; role: string; from: number; at: number; cost: number; list?: Kept[]; seen?: boolean }
+const today = (u: Universe) => u.season * 400 + u.day;
+const trips = (db: Db): Trip[] => { try { return JSON.parse(getSetting(db, 'trips') ?? '[]') as Trip[]; } catch { return []; } };
+const saveTrips = (db: Db, l: Trip[]) => setSetting(db, 'trips', JSON.stringify(l));
+/** Cuántos pueden estar fuera a la vez. */
+export const scoutsOf = (db: Db) => { const n = facility(db, 'scouting'); return n >= 5 ? 3 : n >= 2 ? 2 : 1; };
+export function tripCost(db: Db, r: Region): number {
+  const c = db.rows<{ wage_budget: number }>('SELECT wage_budget FROM club WHERE id = ?', [uni(db).user_club_id])[0]!;
+  return Math.round(clamp(c.wage_budget * 0.0012, 8e3, 1.2e5) * r.cost / 1e3) * 1e3;
+}
+export const tripWeeks = (db: Db, r: Region) => Math.max(2, r.weeks - (facility(db, 'scouting') >= 4 ? 1 : 0));
+export function sendScout(db: Db, region: string, pos: string, role: string): { ok: boolean; msg: string } {
+  const r = REGIONS.find((x) => x.k === region), u = uni(db), l = trips(db);
+  if (!r) return { ok: false, msg: 'Elige una región.' };
+  if (l.filter((t) => !t.list).length >= scoutsOf(db)) return { ok: false, msg: 'Todos tus ojeadores están de viaje. Mejora «Ojeadores» para mandar a más.' };
+  const cost = tripCost(db, r), c = db.rows<{ budget: number }>('SELECT budget FROM club WHERE id = ?', [u.user_club_id])[0]!;
+  if (cost > c.budget) return { ok: false, msg: 'No te llega el dinero para el viaje.' };
+  transaction(db, () => {
+    db.exec('UPDATE club SET budget = budget - ? WHERE id = ?', [cost, u.user_club_id]);
+    book(db, 'cantera', -cost, `Viaje: ${r.name}`);
+    saveTrips(db, [...l, { id: Math.max(0, ...l.map((t) => t.id)) + 1, region, pos, role, from: today(u), at: today(u) + tripWeeks(db, r) * 7, cost }]);
+  });
+  return { ok: true, msg: `Sale para ${r.name}. Vuelve en ${tripWeeks(db, r)} semanas.` };
+}
+/** Una vez por semana: el que vuelve trae su informe; los informes viejos caducan a los dos meses. */
+export function weekScouts(db: Db, u: Universe, day: number) {
+  const l = trips(db); if (!l.length) return;
+  const now = u.season * 400 + day, sc = facility(db, 'scouting');
+  let ch = false;
+  for (const t of l) if (!t.list && now >= t.at) {
+    const r = REGIONS.find((x) => x.k === t.region) ?? REGIONS[0]!, rng = new Rng(mixSeed(u.seed, t.at * 13 + t.id * 7919 + t.region.length));
+    const level = db.rows<{ level: number }>('SELECT level FROM club WHERE id = ?', [u.user_club_id])[0]!.level, home = clubNat(db, u.user_club_id!);
+    const used = new Set(db.rows<{ name: string }>('SELECT name FROM player UNION SELECT name FROM prospect').map((x) => x.name));
+    const role = t.role && t.pos && rolesFor(t.pos as Pos).some((x) => x.key === t.role) ? t.role : '';
+    const gs: GenPlayer[] = [];
+    // se ve a muchos y se queda con los que cumplen: por eso compensa mandar a alguien a por algo concreto
+    for (let i = 0; i < (t.pos ? 11 + sc * 2 : 9 + sc * 2); i++) gs.push(youngster(db, rng, t.pos ? (t.pos as Pos) : rng.pick(YOUTH_POS), u.season, level + 2, sc * 0.6 + 1.2 + r.up, used, r.nats.length ? rng.pick(r.nats) : home));
+    const fit = (g: GenPlayer) => { if (!role) return 0; const all = rolesFor(t.pos as Pos).map((x) => ({ k: x.key, v: roleRating(g.attrs, g.positions, t.pos as Pos, x.key, g.foot, g.weak_foot) })), top = Math.max(...all.map((x) => x.v)); return (all.find((x) => x.k === role)!.v - top) * 1.4; };
+    const pick = gs.map((g) => ({ g, s: g.pot * 0.8 + g.ovr * 0.25 + fit(g) + rng.next() * 5 })).sort((a, b) => b.s - a.s).slice(0, 3 + Math.ceil(sc / 2));
+    t.list = pick.map(({ g }) => ({ g, fee: clamp(Math.round((52e3 * Math.exp((g.pot - 66) * 0.135 + (g.ovr - 52) * 0.07) * (0.6 + r.cost * 0.16) * (0.8 + rng.next() * 0.45)) / 1e4) * 1e4, 2e4, 10e6), from: COUNTRY_ES[g.nationality] ?? r.name }));
+    addNews(db, 'cantera', `Informe del ojeador: ${r.name}`, `Ha visto a ${t.list.length} chavales${t.pos ? ` de ${POS_NAME[t.pos as Pos].toLowerCase()}` : ''} que merecen la pena. Los tienes en Club › Cantera › Ojeadores.`);
+    ch = true;
+  }
+  const keep = l.filter((t) => !t.list || now - t.at < 56);
+  if (ch || keep.length !== l.length) saveTrips(db, keep);
+}
+const POS_NAME: Record<string, string> = { GK: 'Portero', LB: 'Lateral izquierdo', RB: 'Lateral derecho', CB: 'Central', CDM: 'Mediocentro defensivo', CM: 'Mediocentro', CAM: 'Mediapunta', LW: 'Extremo izquierdo', RW: 'Extremo derecho', ST: 'Delantero' };
+export function scoutView(db: Db) {
+  const u = uni(db), sc = facility(db, 'scouting'), l = trips(db), now = today(u);
+  return {
+    max: scoutsOf(db), level: sc,
+    regions: REGIONS.map((r) => ({ k: r.k, name: r.name, what: r.what, weeks: tripWeeks(db, r), cost: tripCost(db, r) })),
+    out: l.filter((t) => !t.list).map((t) => ({ id: t.id, name: REGIONS.find((r) => r.k === t.region)?.name ?? '', pos: t.pos, role: t.role, days: Math.max(1, t.at - now), p: clamp((now - t.from) / Math.max(1, t.at - t.from), 0, 1) })),
+    done: l.filter((t) => t.list).reverse().map((t) => ({ id: t.id, name: REGIONS.find((r) => r.k === t.region)?.name ?? '', pos: t.pos, role: t.role, left: Math.max(0, 56 - (now - t.at)), list: t.list!.map((k, i) => seen(u, sc + 1, k, i)) })),
+  };
 }

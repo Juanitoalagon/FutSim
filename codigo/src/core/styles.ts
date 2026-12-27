@@ -12,12 +12,86 @@ const STYLE_ES: Record<string, string> = {
   'Anticipate': 'Anticipación', 'Bruiser': 'Duro', 'Relentless': 'Incansable', 'Quick Step': 'Arrancada', 'Long Throw': 'Saque de banda largo', 'Gamechanger': 'Desequilibrante',
   'Inventive': 'Creativo', 'Enforcer': 'Fuerte en el choque', 'Cross Claimer': 'Domina los centros', 'Far Reach': 'Gran envergadura', 'Rush Out': 'Sale bien', 'Footwork': 'Juego de pies',
   'Far Throw': 'Saque largo', 'Deflector': 'Desvía', 'Quick Reflexes': 'Reflejos rápidos', 'Career Injury Prone': 'Propenso a lesiones', 'Injury Prone': 'Propenso a lesiones',
+  'One Club Player': 'De un solo club', 'Career One Club Player': 'De un solo club', '1v1 Close Down': 'Achica bien',
 };
 export const styleEs = (st: string) => {
   const plus = st.endsWith('+');
   const b = st.replace(/\+$/, '');
   return (STYLE_ES[b] ?? b) + (plus ? '+' : '');
 };
+/* ---------------- lo que hace cada rasgo en el partido ---------------- */
+/**
+ * Bonificaciones de los rasgos (casi todas en puntos de atributo). Con «+» valen un 70 % más.
+ * `pressed`: al pasar o irse con uno encima · `finesse`/`power`/`close`: tiro con rosca, de lejos y de cerca · `accel`: arrancada ·
+ * `block`: tapar tiros · `save`: paradas · `gkpass`: saque del portero · `far`: saque de banda largo · `injury`: riesgo de lesión.
+ */
+export interface StyleBonus {
+  aerial: number; header: number; cross: number; shot: number; pass: number; dribble: number; tackle: number; claim: number; setpiece: number; stamina: number;
+  long: number; pressed: number; finesse: number; power: number; close: number; accel: number; pace: number; block: number; save: number; gkpass: number; far: number; injury: number; cut: number; volley: number;
+}
+const FX: Record<string, { fx: Partial<StyleBonus>; what: string }> = {
+  'aerial fortress': { fx: { aerial: 5 }, what: 'Gana más balones por alto.' },
+  'power header': { fx: { header: 6, aerial: 2 }, what: 'Remata de cabeza más fuerte.' },
+  'precision header': { fx: { header: 6 }, what: 'Mete más goles de cabeza.' },
+  'whipped pass': { fx: { cross: 6 }, what: 'Mejores centros.' },
+  'dead ball': { fx: { setpiece: 8 }, what: 'Mejores faltas y córners.' },
+  'long ball pass': { fx: { long: 6 }, what: 'Más preciso en los pases largos.' },
+  'incisive pass': { fx: { pass: 4 }, what: 'Mejores pases al hueco y de gol.' },
+  'pinged pass': { fx: { pass: 3, long: 2 }, what: 'Pases tensos: fallan menos.' },
+  'tiki taka': { fx: { pass: 3, pressed: 2 }, what: 'Toca al primer toque sin perderla.' },
+  inventive: { fx: { pass: 2, cross: 2, long: 2 }, what: 'Se inventa pases y centros que otros no ven.' },
+  'finesse shot': { fx: { finesse: 8, shot: 1 }, what: 'Tiros con rosca mucho más peligrosos.' },
+  'power shot': { fx: { power: 8, shot: 1 }, what: 'Más peligro desde fuera del área.' },
+  'chip shot': { fx: { close: 4 }, what: 'Define mejor solo ante el portero.' },
+  'low driven shot': { fx: { close: 5 }, what: 'Remata raso y ajustado: más gol de cerca.' },
+  acrobatic: { fx: { volley: 9, header: 2 }, what: 'Voleas y remates difíciles.' },
+  gamechanger: { fx: { shot: 3, dribble: 2 }, what: 'Decide partidos: mejor en el tiro y al irse.' },
+  technical: { fx: { dribble: 4 }, what: 'Se va de más rivales.' },
+  rapid: { fx: { pace: 5, dribble: 1 }, what: 'Corre casi igual con el balón que sin él.' },
+  flair: { fx: { dribble: 2 }, what: 'Más recursos para regatear.' },
+  trickster: { fx: { dribble: 3 }, what: 'Regates que descolocan.' },
+  'press proven': { fx: { pressed: 8, dribble: 2 }, what: 'No la pierde aunque le aprieten.' },
+  'first touch': { fx: { dribble: 2, pressed: 3 }, what: 'Controla y sale a la primera.' },
+  enforcer: { fx: { dribble: 3, aerial: 1 }, what: 'Protege el balón con el cuerpo.' },
+  'quick step': { fx: { accel: 9 }, what: 'Arranca antes: gana los primeros metros.' },
+  relentless: { fx: { stamina: 8 }, what: 'Se cansa menos.' },
+  'long throw': { fx: { far: 14 }, what: 'Saca de banda al área.' },
+  intercept: { fx: { cut: 7, tackle: 1 }, what: 'Corta más pases.' },
+  block: { fx: { block: 0.3, tackle: 1 }, what: 'Tapa más tiros y centros.' },
+  jockey: { fx: { tackle: 3 }, what: 'Cuesta más irse de él.' },
+  'slide tackle': { fx: { tackle: 3 }, what: 'Gana más entradas.' },
+  anticipate: { fx: { tackle: 4 }, what: 'Llega antes al corte: roba más.' },
+  bruiser: { fx: { tackle: 3, aerial: 1 }, what: 'Gana los choques.' },
+  'cross claimer': { fx: { claim: 10 }, what: 'Sale a por los centros y se los queda.' },
+  'far reach': { fx: { save: 3, claim: 3 }, what: 'Llega a balones más esquinados.' },
+  deflector: { fx: { save: 3 }, what: 'Desvía más tiros.' },
+  'quick reflexes': { fx: { save: 3 }, what: 'Para más de cerca.' },
+  footwork: { fx: { save: 2, gkpass: 4 }, what: 'Seguro con los pies y al colocarse.' },
+  'far throw': { fx: { gkpass: 10 }, what: 'Lanza el contraataque con el saque.' },
+  'rush out': { fx: { claim: 3, save: 1 }, what: 'Sale rápido a achicar.' },
+  '1v1 close down': { fx: { claim: 2, save: 2 }, what: 'Achica bien en el mano a mano.' },
+  'injury prone': { fx: { injury: 0.6 }, what: 'Se lesiona más: conviene darle descanso.' },
+  'career injury prone': { fx: { injury: 0.6 }, what: 'Se lesiona más: conviene darle descanso.' },
+  'one club player': { fx: {}, what: 'Fiel a su club: renueva por menos y cuesta más que se vaya.' },
+  'career one club player': { fx: {}, what: 'Fiel a su club: renueva por menos y cuesta más que se vaya.' },
+};
+const bare = (s: string) => s.replace(/\+$/, '').trim().toLowerCase();
+/** Lo que hace el rasgo, en una frase. */
+export const styleWhat = (st: string) => FX[bare(st)]?.what ?? '';
+export const isLoyal = (styles: string[] | undefined) => !!styles?.some((s) => /one club player/i.test(s));
+export function styleBonus(styles: string[] | undefined): StyleBonus {
+  const b: StyleBonus = {
+    aerial: 0, header: 0, cross: 0, shot: 0, pass: 0, dribble: 0, tackle: 0, claim: 0, setpiece: 0, stamina: 0,
+    long: 0, pressed: 0, finesse: 0, power: 0, close: 0, accel: 0, pace: 0, block: 0, save: 0, gkpass: 0, far: 0, injury: 0, cut: 0, volley: 0,
+  };
+  for (const raw of styles ?? []) {
+    const d = FX[bare(raw)];
+    if (!d) continue;
+    for (const k in d.fx) b[k as keyof StyleBonus] += d.fx[k as keyof StyleBonus]! * (raw.endsWith('+') ? 1.7 : 1);
+  }
+  return b;
+}
+
 type Stat = 'goals' | 'shots' | 'key_passes' | 'crosses' | 'dribbles_ok' | 'tackles_ok' | 'interceptions' | 'clearances' | 'saves' | 'passes_ok' | 'minutes';
 export interface StyleDef { how: string; keys: AttrKey[]; stat: Stat; per: number; lines: number[]; train?: string }
 /** `per`: lo que hay que hacer en un partido para avanzar a buen ritmo. */

@@ -3,6 +3,7 @@ import { ATTR_KEYS, type AttrKey, type Foot, type Pos, ratingAt } from './attrib
 import { type Kit } from './clubs';
 import { type MPlayerIn, type MTeamIn, type MatchResult, setCalibration, simulateMatch } from './engine';
 import { EURO_IDS, buildEurope, euroProgress, isEuro, legInfo, euroDef } from './europe';
+import { weatherOf } from './weather';
 import { buildCups, CUP_PRIZE, EURO_SUPER, SUPER, cupsProgress, isFCup, isSuper, pay } from './cups';
 import { BELOW, G1, G2, balance, isThird } from './lower';
 import { shirtsAuto, tidyShirts } from './shirts';
@@ -80,7 +81,7 @@ export function toSquad(r: PlayerRow): SquadPlayer {
 export function toMatchPlayer(r: PlayerRow, bonus: Partial<Record<AttrKey, number>> | null = null): MPlayerIn {
   const attrs = attrsOf(r);
   if (bonus) for (const k in bonus) attrs[k as AttrKey] = Math.min(99, attrs[k as AttrKey] + bonus[k as AttrKey]!);
-  return { id: r.id, name: r.name, short: r.short, shirt: r.shirt ?? 0, positions: posList(r.positions), attrs, load: Number((r as Record<string, unknown>).load ?? 0), foot: r.foot as Foot, weak_foot: r.weak_foot, skill: r.skill_moves, height: r.height, condition: r.condition, ovr: r.ovr, face: r.face, styles: stylesOf(r), nat: r.nationality, morale: r.morale, form: r.form };
+  return { id: r.id, name: r.name, short: r.short, shirt: r.shirt ?? 0, positions: posList(r.positions), attrs, load: Number((r as Record<string, unknown>).load ?? 0), foot: r.foot as Foot, weak_foot: r.weak_foot, skill: r.skill_moves, height: r.height, condition: r.condition, ovr: r.ovr, grow: Math.max(0, r.pot - r.ovr), face: r.face, styles: stylesOf(r), nat: r.nationality, morale: r.morale, form: r.form };
 }
 export function clubPlayers(db: Db, clubId: number): PlayerRow[] {
   return db.rows<PlayerRow>('SELECT * FROM player WHERE club_id = ? AND retired = 0 AND loan_ext IS NULL', [clubId]);
@@ -272,7 +273,19 @@ export function teamsFor(db: Db, f: FixtureRow): { home: MTeamIn; away: MTeamIn;
   const hr = readyTactic(db, hc.id, ac.level, mine(hc.id), f.comp_id);
   const ar = readyTactic(db, ac.id, hc.level, mine(ac.id), f.comp_id);
   // cada entrenador ajusta su plan a quien tiene enfrente (mejor cuanto más sabe)
-  const plans = [hc.id, ac.id].map((id, k) => (mine(id) ? null : gamePlan(k ? ar.tactic : hr.tactic, (k ? ar : hr).squad.map(toSquad), k ? hr.tactic : ar.tactic, (k ? hr : ar).squad.map(toSquad), { coach: coachOf(db, id)?.tactics ?? 60, home: k === 0 && !isNeutral(f), levels: k ? [ac.level, hc.level] : [hc.level, ac.level], seed: f.seed + k, keepLineup: true, own: 0.9 }).tactic));
+  // en tus partidos los dos se piensan también el dibujo; en los demás, de vez en cuando (y así no se eterniza la jornada)
+  const big = hc.id === u.user_club_id || ac.id === u.user_club_id;
+  const clima = weatherOf(db, f);
+  const plans = [hc.id, ac.id].map((id, k) => {
+    if (mine(id)) return null;
+    const c = k ? ac : hc, me = k ? ar : hr, it = k ? hr : ar, usual = habitual(c, me.squad), { max, isExt } = extRule(db, c, f.comp_id), own = id === u.user_club_id;
+    const p = gamePlan(me.tactic, me.squad.map(toSquad), it.tactic, it.squad.map(toSquad), {
+      coach: coachOf(db, id)?.tactics ?? 60, home: k === 0 && !isNeutral(f), levels: k ? [ac.level, hc.level] : [hc.level, ac.level], seed: f.seed + k, own: own ? 0.5 : 0.9,
+      clima, keepLineup: !big && (f.seed >>> (k + 3)) % 3 !== 0, stay: own ? 0.15 : 0.75, maxExt: max, isExt, prefer: (slots) => habitPrefer(usual, slots as never),
+    });
+    if (own && p.tactic.formation !== me.tactic.formation) me.changes.push(`${coachOf(db, id)?.name ?? 'Tu entrenador'} pone un ${p.tactic.formation}: ${p.notes[0]!.why.replace(/^./, (x) => x.toLowerCase()).replace(/\.$/, '')}`);
+    return p.tactic;
+  });
   if (plans[0]) hr.tactic = plans[0];
   if (plans[1]) ar.tactic = plans[1];
   const sel = (r: ReturnType<typeof readyTactic>) => {
@@ -282,7 +295,7 @@ export function teamsFor(db: Db, f: FixtureRow): { home: MTeamIn; away: MTeamIn;
   // la primera temporada, los equipos reales atacan y defienden como lo están haciendo de verdad (al tuyo, la mitad: mandas tú)
   const tilt = (c: ClubRow): [number, number] | undefined => { const t = u.real_data && !(c as unknown as { custom?: number }).custom ? tiltFor(c.name, u.season - START_YEAR) : undefined; return t && c.id === u.user_club_id ? [t[0] / 2, t[1] / 2] : t; };
   return {
-    home: { tilt: tilt(hc), clubId: hc.id, name: hc.name, short: hc.short, kit: hk, tactic: hr.tactic, squad: sel(hr), coach: coachOf(db, hc.id)?.tactics, ai: hc.id !== u.user_club_id || getSetting(db, 'delegate') === 'all' },
+    home: { clima, tilt: tilt(hc), clubId: hc.id, name: hc.name, short: hc.short, kit: hk, tactic: hr.tactic, squad: sel(hr), coach: coachOf(db, hc.id)?.tactics, ai: hc.id !== u.user_club_id || getSetting(db, 'delegate') === 'all' },
     away: { tilt: tilt(ac), clubId: ac.id, name: ac.name, short: ac.short, kit: ak, tactic: ar.tactic, squad: sel(ar), coach: coachOf(db, ac.id)?.tactics, ai: ac.id !== u.user_club_id || getSetting(db, 'delegate') === 'all' },
     changes: hc.id === u.user_club_id ? hr.changes : ac.id === u.user_club_id ? ar.changes : [],
   };

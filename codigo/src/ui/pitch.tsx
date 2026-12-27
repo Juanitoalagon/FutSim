@@ -6,8 +6,8 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Kit, gkKitFor } from '../core/clubs';
 import { zonePos } from '../core/attributes';
-import { ROLE, type Slot, type SquadPlayer, bestRole, roleRating, rolesFor, slotPos, zoneMap } from '../core/tactics';
-import { Ovr, Shirt, posEs } from './kit';
+import { ROLE, type Slot, type SquadPlayer, bestRole, rateIn, rolesFor, slotPos, zoneMap } from '../core/tactics';
+import { Ovr, RoleOvr, Shirt, posEs } from './kit';
 
 export interface BP extends SquadPlayer {
   shirt: number | null;
@@ -32,7 +32,7 @@ export function RolePicker({ p, slot, onPick }: { p: SquadPlayer; slot: Slot; on
     <div className="rolescroll">
       {rolesFor(pos).map((r) => (
         <button key={r.key} className={slot.role === r.key ? 'on' : ''} onClick={() => onPick(r.key)}>
-          <Ovr v={roleRating(p.attrs, p.positions, pos, r.key, p.foot, p.weak_foot)} /> <b>{r.name}</b><small>{r.desc}</small>
+          <RoleOvr v={rateIn(p, pos, r.key)} ovr={p.ovr} /> <b>{r.name}</b><small>{r.desc}</small>
         </button>
       ))}
     </div>
@@ -90,9 +90,9 @@ export function LineupBoard({ slots, players, bench, rest, kit, gkKit, busy, onM
   const pidOf = (p: Pick | null) => (!p ? null : 'pid' in p ? p.pid : slots[p.slot]?.pid ?? null);
   const active = drag?.pick ?? sel;
   const actP = players.get(pidOf(active) ?? -1);
-  const zones = useMemo(() => (actP ? zoneMap(actP.attrs, actP.positions, actP.foot, actP.weak_foot) : null), [actP]);
+  const zones = useMemo(() => (actP ? zoneMap(actP.attrs, actP.positions, actP.foot, actP.weak_foot, actP.ovr) : null), [actP]);
   const zv = (row: number, col: number) => zones?.find((z) => z.row === row && z.col === col);
-  const rate = (p: BP, s: Slot) => roleRating(p.attrs, p.positions, slotPos(s), s.role, p.foot, p.weak_foot);
+  const rate = (p: BP, s: Slot) => rateIn(p, slotPos(s), s.role);
 
   /** Dónde se suelta: «s3» puesto, «z2-1» zona libre, «p123» jugador de fuera. */
   const hit = (x: number, y: number): string | null => {
@@ -258,7 +258,7 @@ export function LineupBoard({ slots, players, bench, rest, kit, gkKit, busy, onM
           const m = p ? marks?.get(p.id) : undefined;
           return (
             <div key={i} style={cell(s.row, s.col)} className={`lchip ${on ? 'on' : ''} ${target === `s${i}` ? 'over' : ''} ${drag && 'slot' in drag.pick && drag.pick.slot === i ? 'ghosted' : ''} ${m ?? ''}`} onPointerDown={down({ slot: i })} onContextMenu={(e) => e.preventDefault()}>
-              <span className="cs"><Shirt kit={s.row === 0 ? gk : kit} size={42} num={p?.shirt ?? null} />{p && <em className={rc(v)}>{Math.round(v)}</em>}{z && <em className={`alt ${rc(z.best)}`}>{Math.round(z.best)}</em>}</span>
+              <span className="cs"><Shirt kit={s.row === 0 ? gk : kit} size={42} num={p?.shirt ?? null} />{p && <em className={rc(v)}>{Math.round(v)}{Math.round(v) > p.ovr ? <sup>▲</sup> : null}</em>}{z && <em className={`alt ${rc(z.best)}`}>{Math.round(z.best)}</em>}</span>
               {p?.note !== undefined && !z && <span className={`cnote ${nc(p.note)}`}>{p.note.toFixed(1).replace('.', ',')}</span>}
               {p?.tag && <span className="ctag">{p.tag}</span>}
               <b>{p ? last(p.short) : 'Vacío'}</b>

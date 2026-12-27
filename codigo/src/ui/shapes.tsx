@@ -1,5 +1,6 @@
 /** Planes rápidos y formas del equipo con balón y sin él, con su dibujo en pequeño. */
-import { type Instructions, PLANS, type PlanKey, SHAPE_ATT, SHAPE_DEF, type ShapeAtt, type ShapeDef, type Slot, phaseSlots } from '../core/tactics';
+import { useState } from 'react';
+import { type Instructions, PLANS, type PlanKey, SHAPE_ATT, SHAPE_DEF, type ShapeAtt, type ShapeDef, type Slot, phaseSlots, slotPos } from '../core/tactics';
 
 const KEYS = Object.keys(PLANS) as Exclude<PlanKey, 'mio'>[];
 export function PlanChips({ now, mine, onPick }: { now: PlanKey | null; mine?: boolean; onPick: (k: PlanKey) => void }) {
@@ -45,6 +46,31 @@ export function ShapePicker({ kind, slots, I, onPick }: { kind: 'att' | 'def'; s
         ))}
       </div>
       <p className="small muted">{(list as Record<string, [string, string]>)[cur]![1]}</p>
+    </div>
+  );
+}
+
+const DOWN: Record<string, string> = { CB: 'de central', LB: 'de lateral', RB: 'de lateral', LWB: 'de carrilero', RWB: 'de carrilero', CDM: 'de mediocentro', CM: 'al medio', LM: 'arriba por la izquierda', RM: 'arriba por la derecha', LW: 'de extremo', RW: 'de extremo', CAM: 'de mediapunta', ST: 'de delantero', CF: 'de delantero' };
+/** Quién se mueve y a dónde, con nombres: «Casado, de central · Balde, de extremo». */
+export function whoMoves(slots: Slot[], I: Pick<Instructions, 'shapeAtt' | 'shapeDef'>, att: boolean, name: (pid: number) => string | undefined): string {
+  return phaseSlots(slots, I, att).flatMap((s, i) => { const o = slots[i]!, p = slotPos(s), nm = o.pid !== null ? name(o.pid) : undefined; return nm && p !== slotPos(o) ? [`${nm}, ${DOWN[p] ?? p}`] : []; }).join(' · ');
+}
+/** Los ajustes de sitio de un toque: el medio de quinto central, los laterales de extremos… */
+export function ShapeQuick({ slots, I, name, onPick }: { slots: Slot[]; I: Instructions; name: (pid: number) => string | undefined; onPick: (o: Partial<Instructions>) => void }) {
+  const [att, setAtt] = useState(false);
+  const list = (att ? SHAPE_ATT : SHAPE_DEF) as Record<string, [string, string]>, cur = (att ? I.shapeAtt : I.shapeDef) ?? 'base';
+  const of = (k: string) => (att ? { shapeAtt: k as ShapeAtt } : { shapeDef: k as ShapeDef });
+  const same = (k: string) => k !== 'base' && phaseSlots(slots, of(k), att).every((s, i) => s.row === slots[i]!.row && s.col === slots[i]!.col);
+  const who = whoMoves(slots, of(cur), att, name);
+  return (
+    <div className="squick">
+      <div className="seg"><button className={att ? '' : 'on'} onClick={() => setAtt(false)}>Al defender</button><button className={att ? 'on' : ''} onClick={() => setAtt(true)}>Al atacar</button></div>
+      <div className="shaperow">
+        {Object.keys(list).filter((k) => !same(k)).map((k) => (
+          <button key={k} className={cur === k ? 'on' : ''} onClick={() => onPick(of(k))}><Mini slots={slots} I={of(k)} att={att} /><b>{list[k]![0]}</b></button>
+        ))}
+      </div>
+      <p className="small muted">{who ? `${who}.` : list[cur]![1]}</p>
     </div>
   );
 }

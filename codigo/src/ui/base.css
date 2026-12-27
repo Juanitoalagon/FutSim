@@ -332,7 +332,7 @@ section > h3:first-child { font-size: 1rem; letter-spacing: 0.01em; }
 .feed { list-style: none; padding: 0; margin: 0; font-size: 0.88rem; }
 .feed li { display: grid; grid-template-columns: 3.2em 1.5em 1fr; gap: 4px; padding: 5px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
 .feed li .t { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.8rem; }
-.feed li.goal { font-weight: 700; }
+.feed li.goal { font-weight: 700; } .feed li .ic { text-align: center; }
 .feed li.goal.mine { color: var(--good); } .feed li.goal.rival { color: var(--bad); }
 .feed li.half, .feed li.full { font-weight: 700; color: var(--accent); }
 .assist .ahead { display: flex; gap: 8px; align-items: center; }
