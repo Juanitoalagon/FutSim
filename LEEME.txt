@@ -1,0 +1,10 @@
+FutSim 2.8.0 - solo lo que cambia desde la 2.7
+
+1. Descomprime este zip en el ordenador.
+2. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs
+3. Entra en la carpeta docs del zip, selecciona TODO lo de dentro (assets, index.html y sw.js) y arrastralo ahi.
+4. Commit changes. Espera 1-2 minutos y abre https://juanitoalagon.github.io/FutSim/
+   Si sale la version vieja, cierra la app y vuelve a abrirla. En Club > Ayuda debe poner 2.8.0.
+
+Tu partida sigue en el movil. El futsim-iconos.json va aparte y NO se sube a GitHub:
+guardalo en el movil y cargalo en Club > Iconos (abajo del todo).
