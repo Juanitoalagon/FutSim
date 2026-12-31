@@ -1,9 +1,17 @@
-FutSim 2.12.0 (solo los archivos que cambian; vale desde la 2.8 en adelante)
+FutSim 2.13.0 (solo los archivos que cambian desde la 2.12)
+
+ANTES: si tienes un partido a medias, acabalo (al actualizar empieza de nuevo).
 
 1. Descomprime este zip en el ordenador.
-2. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs
-3. Entra en la carpeta docs del zip y arrastra lo que hay DENTRO (assets, index.html y sw.js) a esa pagina.
-4. Espera a que termine de subir y pulsa Commit changes.
-5. A los dos minutos, abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.12.0.
 
-Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque la pone al dia. Si tenias un partido a medias, ese empieza de nuevo.
+2. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs/assets
+   Entra en la carpeta 1-assets del zip, selecciona los 8 archivos y arrastralos a esa pagina (los archivos, no la carpeta).
+   Espera a que suban y pulsa Commit changes.
+
+3. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs
+   Entra en la carpeta 2-docs y arrastra los 2 archivos (index.html y sw.js).
+   Pulsa Commit changes.
+
+4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.13.0.
+
+Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque la pone al dia.
