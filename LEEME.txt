@@ -1,17 +1,18 @@
-FutSim 2.13.0 (solo los archivos que cambian desde la 2.12)
+FutSim 2.15.0 (lleva tambien todo lo de la 2.14: no hace falta subir la 2.14 antes)
+Este zip sustituye al anterior de la 2.15: usa solo este y borra los otros dos.
 
 ANTES: si tienes un partido a medias, acabalo (al actualizar empieza de nuevo).
 
 1. Descomprime este zip en el ordenador.
 
 2. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs/assets
-   Entra en la carpeta 1-assets del zip, selecciona los 8 archivos y arrastralos a esa pagina (los archivos, no la carpeta).
+   Entra en la carpeta 1-assets del zip, selecciona los 6 archivos y arrastralos a esa pagina (los archivos, no la carpeta).
    Espera a que suban y pulsa Commit changes.
 
 3. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs
    Entra en la carpeta 2-docs y arrastra los 2 archivos (index.html y sw.js).
    Pulsa Commit changes.
 
-4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.13.0.
+4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.15.0.
 
-Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque la pone al dia.
+Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque pasa las notas a la escala nueva.
