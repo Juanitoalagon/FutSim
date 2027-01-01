@@ -1,5 +1,4 @@
-FutSim 2.15.0 (lleva tambien todo lo de la 2.14: no hace falta subir la 2.14 antes)
-Este zip sustituye al anterior de la 2.15: usa solo este y borra los otros dos.
+FutSim 2.16.0 (para actualizar desde la 2.15, que es la que tienes puesta)
 
 ANTES: si tienes un partido a medias, acabalo (al actualizar empieza de nuevo).
 
@@ -13,6 +12,6 @@ ANTES: si tienes un partido a medias, acabalo (al actualizar empieza de nuevo).
    Entra en la carpeta 2-docs y arrastra los 2 archivos (index.html y sw.js).
    Pulsa Commit changes.
 
-4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.15.0.
+4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.16.0.
 
-Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque pasa las notas a la escala nueva.
+Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque vuelve a poner las notas.
