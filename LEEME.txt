@@ -1,17 +1,17 @@
-FutSim 2.16.0 (para actualizar desde la 2.15, que es la que tienes puesta)
+FutSim 2.17.0 (para actualizar desde la 2.16, que es la que tienes puesta)
 
 ANTES: si tienes un partido a medias, acabalo (al actualizar empieza de nuevo).
 
 1. Descomprime este zip en el ordenador.
 
 2. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs/assets
-   Entra en la carpeta 1-assets del zip, selecciona los 6 archivos y arrastralos a esa pagina (los archivos, no la carpeta).
+   Entra en la carpeta 1-assets del zip, selecciona los 10 archivos y arrastralos a esa pagina (los archivos, no la carpeta).
    Espera a que suban y pulsa Commit changes.
 
 3. Abre https://github.com/juanitoalagon/FutSim/upload/main/docs
    Entra en la carpeta 2-docs y arrastra los 2 archivos (index.html y sw.js).
    Pulsa Commit changes.
 
-4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.16.0.
+4. A los dos minutos abre FutSim en el movil, cierralo y vuelve a abrirlo. En Club > Ayuda debe poner 2.17.0.
 
-Tu partida no se toca: esta en el movil. La primera vez tarda un poco mas, porque vuelve a poner las notas.
+Tu partida no se toca: esta en el movil.
